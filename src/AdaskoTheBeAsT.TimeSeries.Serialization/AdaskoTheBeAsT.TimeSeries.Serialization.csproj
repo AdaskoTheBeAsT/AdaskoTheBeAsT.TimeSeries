@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <PackageId>AdaskoTheBeAsT.TimeSeries.Serialization</PackageId>
+    <Authors>AdaskoTheBeAsT</Authors>
+    <Description>High-performance ATBT time series binary format serialization library with memory-mapped file support, SIMD optimizations, and zero-allocation queries.</Description>
+    <PackageTags>timeseries;serialization;binary;high-performance;memory-mapped;simd</PackageTags>
+    <PackageLicenseExpression>AGPL-3.0-only</PackageLicenseExpression>
+    <RepositoryType>git</RepositoryType>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.IO.Hashing" Version="10.0.1" />
+  </ItemGroup>
+
+</Project>

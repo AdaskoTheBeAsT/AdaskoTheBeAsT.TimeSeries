@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 120" width="400" height="120">
+    <defs>
+        <!-- Gradient for time series chart -->
+        <linearGradient id="chartGradient" x1="0%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" style="stop-color:#3498db;stop-opacity:0.8"/>
+            <stop offset="100%" style="stop-color:#3498db;stop-opacity:0.1"/>
+        </linearGradient>
+        <!-- Gradient for beast text -->
+        <linearGradient id="beastGradient" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" style="stop-color:#e74c3c"/>
+            <stop offset="100%" style="stop-color:#c0392b"/>
+        </linearGradient>
+        <!-- Gradient for time series text -->
+        <linearGradient id="tsGradient" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" style="stop-color:#2980b9"/>
+            <stop offset="100%" style="stop-color:#3498db"/>
+        </linearGradient>
+    </defs>
+
+    <!-- Background -->
+    <rect width="400" height="120" fill="#1a1a2e" rx="8"/>
+
+    <!-- Time series chart icon -->
+    <g transform="translate(15, 25)">
+        <!-- Chart background -->
+        <rect x="0" y="0" width="70" height="50" fill="#16213e" rx="4"/>
+
+        <!-- Grid lines -->
+        <line x1="10" y1="12" x2="60" y2="12" stroke="#2d3a4f" stroke-width="0.5"/>
+        <line x1="10" y1="25" x2="60" y2="25" stroke="#2d3a4f" stroke-width="0.5"/>
+        <line x1="10" y1="38" x2="60" y2="38" stroke="#2d3a4f" stroke-width="0.5"/>
+
+        <!-- Time series line -->
+        <polyline points="10,35 18,28 26,32 34,18 42,22 50,12 58,15" fill="none" stroke="#3498db" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+        <!-- Data points -->
+        <circle cx="10" cy="35" r="2.5" fill="#3498db"/>
+        <circle cx="18" cy="28" r="2.5" fill="#3498db"/>
+        <circle cx="26" cy="32" r="2.5" fill="#3498db"/>
+        <circle cx="34" cy="18" r="2.5" fill="#e74c3c"/>
+        <circle cx="42" cy="22" r="2.5" fill="#3498db"/>
+        <circle cx="50" cy="12" r="2.5" fill="#2ecc71"/>
+        <circle cx="58" cy="15" r="2.5" fill="#3498db"/>
+
+        <!-- Area fill under line -->
+        <polygon points="10,35 18,28 26,32 34,18 42,22 50,12 58,15 58,45 10,45" fill="url(#chartGradient)"/>
+    </g>
+
+    <!-- Main text: AdaskoTheBeAsT - A, T, B emphasized -->
+    <text x="95" y="42" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="600"><tspan fill="url(#beastGradient)" font-weight="700">A</tspan><tspan fill="url(#tsGradient)">dasko</tspan><tspan fill="url(#beastGradient)" font-weight="700">T</tspan><tspan fill="url(#tsGradient)">he</tspan><tspan fill="url(#beastGradient)" font-weight="700">B</tspan><tspan fill="url(#tsGradient)">eAsT</tspan></text>
+
+    <!-- Time Series - T emphasized -->
+    <text x="95" y="68" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="500"><tspan fill="url(#beastGradient)" font-weight="700">T</tspan><tspan fill="url(#tsGradient)">ime Series</tspan></text>
+
+    <!-- ATBT badge -->
+    <g transform="translate(210, 52)">
+        <rect x="0" y="0" width="50" height="20" fill="#16213e" rx="4" stroke="#3498db" stroke-width="1"/>
+        <text x="25" y="14" font-family="Consolas, monospace" font-size="10" font-weight="600" fill="#3498db" text-anchor="middle">
+      .atbt
+        </text>
+    </g>
+
+    <!-- High Performance badge -->
+    <g transform="translate(270, 52)">
+        <rect x="0" y="0" width="110" height="20" fill="#16213e" rx="4" stroke="#2ecc71" stroke-width="1"/>
+        <text x="55" y="14" font-family="Segoe UI, Arial, sans-serif" font-size="9" font-weight="500" fill="#2ecc71" text-anchor="middle">
+      HIGH PERFORMANCE
+        </text>
+    </g>
+
+    <!-- Tagline -->
+    <text x="95" y="95" font-family="Segoe UI, Arial, sans-serif" font-size="10" fill="#7f8c8d">
+    Zero-allocation • Memory-mapped • Binary search optimized
+    </text>
+
+    <!-- Version indicator -->
+    <text x="370" y="110" font-family="Consolas, monospace" font-size="9" fill="#555" text-anchor="end">
+    v1.0
+    </text>
+</svg>

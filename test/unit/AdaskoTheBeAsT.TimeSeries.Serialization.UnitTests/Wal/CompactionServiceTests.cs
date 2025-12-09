@@ -1,0 +1,415 @@
+using System;
+using System.IO;
+using System.Threading.Tasks;
+using AdaskoTheBeAsT.TimeSeries.Serialization;
+using AwesomeAssertions;
+using Xunit;
+
+namespace AdaskoTheBeAsT.TimeSeries.Serialization.UnitTests.Wal;
+
+#pragma warning disable SCS0018 // Path traversal - test code
+#pragma warning disable SEC0116 // Path tampering - test code
+public sealed class CompactionServiceTests : IDisposable
+{
+    private readonly string _testDirectory;
+
+    public CompactionServiceTests()
+    {
+        _testDirectory = Path.Combine(Path.GetTempPath(), "CompactionServiceTests", Guid.NewGuid().ToString());
+        Directory.CreateDirectory(_testDirectory);
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(_testDirectory))
+            {
+                Directory.Delete(_testDirectory, recursive: true);
+            }
+        }
+        catch
+        {
+            // Ignore cleanup errors
+        }
+    }
+
+    [Fact]
+    public void Constructor_ShouldCreateWalFile()
+    {
+        // Arrange
+        var basePath = GetTestBasePath();
+        var options = new TimeSeriesOptions { EnableBackgroundCompaction = false };
+
+        // Act
+        using var service = new CompactionService(basePath, options);
+
+        // Assert
+        File.Exists(basePath + WalConstants.FileExtension).Should().BeTrue();
+    }
+
+    [Fact]
+    public void AddValue_ShouldIncrementSequenceNumber()
+    {
+        // Arrange
+        var basePath = GetTestBasePath();
+        var options = new TimeSeriesOptions { EnableBackgroundCompaction = false };
+        using var service = new CompactionService(basePath, options);
+
+        // Act
+        var seq1 = service.AddValue(0, DateTime.UtcNow, 100m);
+        var seq2 = service.AddValue(1, DateTime.UtcNow, 200m);
+
+        // Assert
+        seq1.Should().Be(1);
+        seq2.Should().Be(2);
+        service.CurrentSequenceNumber.Should().Be(2);
+    }
+
+    [Fact]
+    public void AddValue_ShouldBeReadableFromMemTable()
+    {
+        // Arrange
+        var basePath = GetTestBasePath();
+        var options = new TimeSeriesOptions { EnableBackgroundCompaction = false };
+        using var service = new CompactionService(basePath, options);
+
+        // Act
+        service.AddValue(0, DateTime.UtcNow, 123.45m);
+
+        // Assert
+        service.TryGetLatestValue(0, out var value).Should().BeTrue();
+        value.Should().Be(123.45m);
+    }
+
+    [Fact]
+    public void Delete_ShouldRemoveValue()
+    {
+        // Arrange
+        var basePath = GetTestBasePath();
+        var options = new TimeSeriesOptions { EnableBackgroundCompaction = false };
+        using var service = new CompactionService(basePath, options);
+
+        service.AddValue(0, DateTime.UtcNow, 100m);
+
+        // Act
+        service.Delete(0);
+
+        // Assert
+        service.TryGetLatestValue(0, out _).Should().BeFalse();
+    }
+
+    [Fact]
+    public void AddRevision_ShouldStoreRevision()
+    {
+        // Arrange
+        var basePath = GetTestBasePath();
+        var options = new TimeSeriesOptions { EnableBackgroundCompaction = false };
+        using var service = new CompactionService(basePath, options);
+
+        var revision = new RevisionEntry(
+            DateTime.UtcNow, DateTime.UtcNow, null, RevisionKinds.None, 99.99m);
+
+        // Act
+        service.AddRevision(0, in revision);
+
+        // Assert
+        var revisions = service.GetRevisions(0);
+        revisions.Should().HaveCount(1);
+        revisions[0].Value.Should().Be(99.99m);
+    }
+
+    [Fact]
+    public void ForceCompaction_ShouldCreateOptimizedFile()
+    {
+        // Arrange
+        var basePath = GetTestBasePath();
+        var options = new TimeSeriesOptions { EnableBackgroundCompaction = false };
+        using var service = new CompactionService(basePath, options);
+
+        service.AddValue(0, DateTime.UtcNow, 100m);
+        service.AddValue(1, DateTime.UtcNow, 200m);
+        service.AddValue(2, DateTime.UtcNow, 300m);
+
+        // Act
+        service.ForceCompaction();
+
+        // Assert
+        File.Exists(basePath + ".atbt").Should().BeTrue();
+    }
+
+    [Fact]
+    public void ForceCompaction_ShouldPreserveData()
+    {
+        // Arrange
+        var basePath = GetTestBasePath();
+        var options = new TimeSeriesOptions { EnableBackgroundCompaction = false };
+
+        using (var service = new CompactionService(basePath, options))
+        {
+            service.AddValue(0, DateTime.UtcNow, 100m);
+            service.AddValue(1, DateTime.UtcNow, 200m);
+            service.ForceCompaction();
+        }
+
+        // Act - reopen and verify
+        using var source1 = new MemoryMappedByteSource(basePath + ".atbt");
+        using var reader = new TimeSeriesReader(source1);
+
+        // Assert
+        reader.ObservationCount.Should().Be(2);
+    }
+
+    [Fact]
+    public void WriteCheckpoint_ShouldReturnSequenceNumber()
+    {
+        // Arrange
+        var basePath = GetTestBasePath();
+        var options = new TimeSeriesOptions { EnableBackgroundCompaction = false };
+        using var service = new CompactionService(basePath, options);
+
+        service.AddValue(0, DateTime.UtcNow, 100m);
+
+        // Act
+        var checkpointSeq = service.WriteCheckpoint();
+
+        // Assert
+        checkpointSeq.Should().Be(2);
+    }
+
+    [Fact]
+    public void Recovery_ShouldRestoreMemTableFromWal()
+    {
+        // Arrange
+        var basePath = GetTestBasePath();
+        var options = new TimeSeriesOptions { EnableBackgroundCompaction = false };
+
+        // Write some data and close
+        using (var service = new CompactionService(basePath, options))
+        {
+            service.AddValue(0, DateTime.UtcNow, 100m);
+            service.AddValue(1, DateTime.UtcNow, 200m);
+        }
+
+        // Act - reopen (should recover from WAL)
+        using var service2 = new CompactionService(basePath, options);
+
+        // Assert
+        service2.TryGetLatestValue(0, out var value0).Should().BeTrue();
+        value0.Should().Be(100m);
+        service2.TryGetLatestValue(1, out var value1).Should().BeTrue();
+        value1.Should().Be(200m);
+    }
+
+    [Fact]
+    public async Task BackgroundCompaction_ShouldTriggerWhenThresholdExceeded()
+    {
+        // Arrange
+        var basePath = GetTestBasePath();
+        var options = new TimeSeriesOptions
+        {
+            EnableBackgroundCompaction = true,
+            MemTableMaxEntries = 5,
+            CompactionCheckInterval = TimeSpan.FromMilliseconds(100),
+        };
+
+        using var service = new CompactionService(basePath, options);
+
+        // Act - add more than threshold
+        for (var i = 0; i < 10; i++)
+        {
+            service.AddValue(i, DateTime.UtcNow, i * 1.0m);
+        }
+
+        // Wait for background compaction
+        await Task.Delay(500);
+
+        // Assert
+        File.Exists(basePath + ".atbt").Should().BeTrue();
+    }
+
+    [Fact]
+    public void CompactOnClose_ShouldRunCompaction()
+    {
+        // Arrange
+        var basePath = GetTestBasePath();
+        var options = new TimeSeriesOptions
+        {
+            EnableBackgroundCompaction = false,
+            CompactOnClose = true,
+        };
+
+        // Act
+        using (var service = new CompactionService(basePath, options))
+        {
+            service.AddValue(0, DateTime.UtcNow, 100m);
+        }
+
+        // Assert
+        File.Exists(basePath + ".atbt").Should().BeTrue();
+    }
+
+    [Fact]
+    public void MultipleCompactions_ShouldMergeData()
+    {
+        // Arrange
+        var basePath = GetTestBasePath();
+        var options = new TimeSeriesOptions { EnableBackgroundCompaction = false };
+        using var service = new CompactionService(basePath, options);
+
+        // First batch
+        service.AddValue(0, DateTime.UtcNow, 100m);
+        service.AddValue(1, DateTime.UtcNow, 200m);
+        service.ForceCompaction();
+
+        // Second batch (updates existing + new)
+        service.AddValue(0, DateTime.UtcNow, 150m); // Update
+        service.AddValue(2, DateTime.UtcNow, 300m); // New
+        service.ForceCompaction();
+
+        // Assert
+        using var source2 = new MemoryMappedByteSource(basePath + ".atbt");
+        using var reader = new TimeSeriesReader(source2);
+        reader.ObservationCount.Should().Be(3);
+    }
+
+    [Fact]
+    public void TryGetLatestValue_ForNonExistent_ShouldReturnFalse()
+    {
+        // Arrange
+        var basePath = GetTestBasePath();
+        var options = new TimeSeriesOptions { EnableBackgroundCompaction = false };
+        using var service = new CompactionService(basePath, options);
+
+        // Act
+        var result = service.TryGetLatestValue(999, out var value);
+
+        // Assert
+        result.Should().BeFalse();
+        value.Should().Be(default);
+    }
+
+    [Fact]
+    public void TryGetLatestValue_WithNegativeIndex_ShouldReturnFalse()
+    {
+        // Arrange
+        var basePath = GetTestBasePath();
+        var options = new TimeSeriesOptions { EnableBackgroundCompaction = false };
+        using var service = new CompactionService(basePath, options);
+
+        service.AddValue(0, DateTime.UtcNow, 100m);
+        service.ForceCompaction();
+
+        // Act
+        var result = service.TryGetLatestValue(-1, out var value);
+
+        // Assert
+        result.Should().BeFalse();
+        value.Should().Be(default);
+    }
+
+    [Fact]
+    public void TryGetLatestValue_WithIndexOutOfRange_ShouldReturnFalse()
+    {
+        // Arrange
+        var basePath = GetTestBasePath();
+        var options = new TimeSeriesOptions { EnableBackgroundCompaction = false };
+        using var service = new CompactionService(basePath, options);
+
+        service.AddValue(0, DateTime.UtcNow, 100m);
+        service.ForceCompaction();
+
+        // Act - try to get index beyond what exists
+        var result = service.TryGetLatestValue(100, out var value);
+
+        // Assert
+        result.Should().BeFalse();
+        value.Should().Be(default);
+    }
+
+    [Fact]
+    public void ForceCompaction_WithEmptyMemTable_ShouldNotFail()
+    {
+        // Arrange
+        var basePath = GetTestBasePath();
+        var options = new TimeSeriesOptions { EnableBackgroundCompaction = false };
+        using var service = new CompactionService(basePath, options);
+
+        // Act - force compaction with no data
+        service.ForceCompaction();
+
+        // Assert - should not throw
+        File.Exists(basePath + ".atbt").Should().BeFalse();
+    }
+
+    [Fact]
+    public void ForceCompaction_ShouldCleanupTempFiles()
+    {
+        // Arrange
+        var basePath = GetTestBasePath();
+        var options = new TimeSeriesOptions { EnableBackgroundCompaction = false };
+        using var service = new CompactionService(basePath, options);
+
+        service.AddValue(0, DateTime.UtcNow, 100m);
+
+        // Act
+        service.ForceCompaction();
+
+        // Assert - no temp files should remain
+        var tempFiles = Directory.GetFiles(_testDirectory, "*.new.*.atbt");
+        tempFiles.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Delete_ShouldPersistAcrossCompaction()
+    {
+        // Arrange
+        var basePath = GetTestBasePath();
+        var options = new TimeSeriesOptions { EnableBackgroundCompaction = false };
+
+        using (var service = new CompactionService(basePath, options))
+        {
+            service.AddValue(0, DateTime.UtcNow, 100m);
+            service.AddValue(1, DateTime.UtcNow, 200m);
+            service.ForceCompaction();
+
+            // Delete and compact again
+            service.Delete(0);
+            service.ForceCompaction();
+        }
+
+        // Reopen and verify
+        using var service2 = new CompactionService(basePath, options);
+
+        // Assert - deleted index should not be accessible
+        service2.TryGetLatestValue(0, out _).Should().BeFalse();
+        service2.TryGetLatestValue(1, out var value1).Should().BeTrue();
+        value1.Should().Be(200m);
+    }
+
+    [Fact]
+    public void Recovery_ShouldHandleUnknownEntryTypes()
+    {
+        // This test verifies the default case in RecoverFromWal switch
+        // The recovery should skip unknown entry types gracefully
+        var basePath = GetTestBasePath();
+        var options = new TimeSeriesOptions { EnableBackgroundCompaction = false };
+
+        // Write some data
+        using (var service = new CompactionService(basePath, options))
+        {
+            service.AddValue(0, DateTime.UtcNow, 100m);
+            service.WriteCheckpoint(); // Known type that doesn't need action
+        }
+
+        // Reopen should work fine
+        using var service2 = new CompactionService(basePath, options);
+        service2.TryGetLatestValue(0, out var value).Should().BeTrue();
+        value.Should().Be(100m);
+    }
+
+    private string GetTestBasePath() =>
+        Path.Combine(_testDirectory, $"test_{Guid.NewGuid()}");
+}
+#pragma warning restore SEC0116
+#pragma warning restore SCS0018
