@@ -363,3 +363,17 @@ NDependOut/
 Content/*.*
 !Content/.gitkeep
 coverage/**/*.*
+/PRICING-STRATEGY.md
+/LICENSE-COMMERCIAL.md
+/docs/PRICING-STRATEGY.md
+/docs/benchmark-baseline.md
+/docs/benchmark-comparison.md
+/docs/FASTER_lock_free_analysis.md
+/docs/fixes_of_initial_implementation.md
+/docs/ImplementationImprovements.md
+/docs/input.md
+/docs/LICENSE-COMMERCIAL.md
+/docs/lockfree-cas-diagram.md
+/docs/lockfree.md
+/docs/optimization_plan.md
+/docs/overlapped.md
