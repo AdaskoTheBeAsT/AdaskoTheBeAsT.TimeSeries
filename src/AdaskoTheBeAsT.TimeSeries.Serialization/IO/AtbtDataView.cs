@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace AdaskoTheBeAsT.TimeSeries.Serialization;
 
@@ -19,6 +20,7 @@ public unsafe class AtbtDataView : IDisposable
     private readonly long _footerOffset;
 
     private readonly bool _ownsSource;
+    private RevisionIndexCache? _revisionIndex;
     private bool _disposed;
 
     /// <summary>
@@ -32,24 +34,32 @@ public unsafe class AtbtDataView : IDisposable
         _source = source ?? throw new ArgumentNullException(nameof(source));
         _ownsSource = ownsSource;
 
-        _length = source.Length;
-
-        if (_length < AtbtConstants.HeaderSize + AtbtConstants.FooterSize)
+        try
         {
-            throw new InvalidDataException("Data is too small to be a valid ATBT payload.");
+            _length = source.Length;
+
+            if (_length < AtbtConstants.HeaderSize + AtbtConstants.FooterSize)
+            {
+                throw new InvalidDataException("Data is too small to be a valid ATBT payload.");
+            }
+
+            var ptr = source.AcquirePointer();
+            _basePointer = ptr;
+
+            _header = (AtbtHeader*)_basePointer;
+            if (!_header->IsValid())
+            {
+                throw new InvalidDataException("Invalid ATBT file format. Magic number or version mismatch.");
+            }
+
+            _footerOffset = _header->FooterOffset;
+            ValidateLayout();
         }
-
-        var ptr = source.AcquirePointer();
-        _basePointer = ptr;
-
-        _header = (AtbtHeader*)_basePointer;
-        if (!_header->IsValid())
+        catch
         {
             Dispose();
-            throw new InvalidDataException("Invalid ATBT file format. Magic number or version mismatch.");
+            throw;
         }
-
-        _footerOffset = _header->FooterOffset;
     }
 
     /// <summary>
@@ -115,8 +125,14 @@ public unsafe class AtbtDataView : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ReadOnlySpan<IndexEntry> GetIndexSpan()
     {
-        var indexPtr = _basePointer + _header->IndexOffset;
+        var indexOffset = _header->IndexOffset;
+        var indexPtr = _basePointer + indexOffset;
         var count = *(int*)indexPtr;
+        if (count < 0 || ((long)count * AtbtConstants.IndexEntrySize) > _length - (indexOffset + 4))
+        {
+            throw new InvalidDataException("ATBT index count exceeds payload bounds.");
+        }
+
         return new ReadOnlySpan<IndexEntry>(indexPtr + 4, count);
     }
 
@@ -128,9 +144,17 @@ public unsafe class AtbtDataView : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ReadOnlySpan<ValueEntry> GetValuesSpan()
     {
-        var count = (int)ObservationCount;
-        var valuesPtr = _basePointer + _header->ValuesOffset;
-        return new ReadOnlySpan<ValueEntry>(valuesPtr, count);
+        var observationCount = ObservationCount;
+        var valuesOffset = _header->ValuesOffset;
+        if (observationCount < 0
+            || observationCount > int.MaxValue
+            || (observationCount * AtbtConstants.ValueEntrySize) > _length - valuesOffset)
+        {
+            throw new InvalidDataException("ATBT observation count exceeds payload bounds.");
+        }
+
+        var valuesPtr = _basePointer + valuesOffset;
+        return new ReadOnlySpan<ValueEntry>(valuesPtr, (int)observationCount);
     }
 
     /// <summary>
@@ -141,7 +165,7 @@ public unsafe class AtbtDataView : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref readonly ValueEntry GetValueAt(int index)
     {
-        var ptr = _basePointer + _header->ValuesOffset + (index * AtbtConstants.ValueEntrySize);
+        var ptr = _basePointer + _header->ValuesOffset + ((nint)index * AtbtConstants.ValueEntrySize);
         return ref Unsafe.AsRef<ValueEntry>(ptr);
     }
 
@@ -153,7 +177,7 @@ public unsafe class AtbtDataView : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref readonly IndexEntry GetIndexAt(int index)
     {
-        var ptr = _basePointer + _header->IndexOffset + 4 + (index * AtbtConstants.IndexEntrySize);
+        var ptr = _basePointer + _header->IndexOffset + 4 + ((nint)index * AtbtConstants.IndexEntrySize);
         return ref Unsafe.AsRef<IndexEntry>(ptr);
     }
 
@@ -167,6 +191,7 @@ public unsafe class AtbtDataView : IDisposable
 
     /// <summary>
     /// Gets all revisions for a specific observation date.
+    /// Uses a lazily built sorted index for O(log G) lookups.
     /// </summary>
     /// <param name="observationDate">The observation date.</param>
     /// <returns>Array of revision entries, or empty if none found.</returns>
@@ -178,30 +203,48 @@ public unsafe class AtbtDataView : IDisposable
             return [];
         }
 
-        var targetTicks = observationDate.Ticks;
-        var revisionsPtr = _basePointer + _header->RevisionsOffset;
-        var groupCount = *(int*)revisionsPtr;
-        var ptr = revisionsPtr + 4;
-
-        for (var i = 0; i < groupCount; i++)
+        var cache = Volatile.Read(ref _revisionIndex) ?? GetOrBuildRevisionIndex();
+        var entries = cache.Entries;
+        if (entries.Length == 0)
         {
-            var dateTicks = *(long*)ptr;
-            var revisionCount = *(ushort*)(ptr + 8);
-            ptr += 10;
+            return [];
+        }
 
-            if (dateTicks == targetTicks)
+        var targetTicks = observationDate.Ticks;
+        if (cache.IsSorted)
+        {
+            var lo = 0;
+            var hi = entries.Length - 1;
+            while (lo <= hi)
             {
-                var revisions = new RevisionEntry[revisionCount];
-                for (var j = 0; j < revisionCount; j++)
+                var mid = lo + ((hi - lo) >> 1);
+                var midTicks = entries[mid].DateTicks;
+                if (midTicks == targetTicks)
                 {
-                    revisions[j] = MemoryMarshal.Read<RevisionEntry>(new ReadOnlySpan<byte>(ptr, AtbtConstants.RevisionEntrySize));
-                    ptr += AtbtConstants.RevisionEntrySize;
+                    var group = entries[mid];
+                    return new ReadOnlySpan<RevisionEntry>(_basePointer + group.EntriesOffset, group.Count).ToArray();
                 }
 
-                return revisions;
+                if (midTicks < targetTicks)
+                {
+                    lo = mid + 1;
+                }
+                else
+                {
+                    hi = mid - 1;
+                }
             }
 
-            ptr += revisionCount * AtbtConstants.RevisionEntrySize;
+            return [];
+        }
+
+        for (var i = 0; i < entries.Length; i++)
+        {
+            if (entries[i].DateTicks == targetTicks)
+            {
+                var group = entries[i];
+                return new ReadOnlySpan<RevisionEntry>(_basePointer + group.EntriesOffset, group.Count).ToArray();
+            }
         }
 
         return [];
@@ -216,31 +259,19 @@ public unsafe class AtbtDataView : IDisposable
     public Dictionary<DateTime, RevisionEntry[]> GetAllRevisions()
 #pragma warning restore MA0016 // Prefer using collection abstraction instead of implementation
     {
-        var result = new Dictionary<DateTime, RevisionEntry[]>();
-
         if (!HasRevisions)
         {
-            return result;
+            return [];
         }
 
-        var revisionsPtr = _basePointer + _header->RevisionsOffset;
-        var groupCount = *(int*)revisionsPtr;
-        var ptr = revisionsPtr + 4;
-
-        for (var i = 0; i < groupCount; i++)
+        var cache = Volatile.Read(ref _revisionIndex) ?? GetOrBuildRevisionIndex();
+        var entries = cache.Entries;
+        var result = new Dictionary<DateTime, RevisionEntry[]>(entries.Length);
+        for (var i = 0; i < entries.Length; i++)
         {
-            var dateTicks = *(long*)ptr;
-            var revisionCount = *(ushort*)(ptr + 8);
-            ptr += 10;
-
-            var revisions = new RevisionEntry[revisionCount];
-            for (var j = 0; j < revisionCount; j++)
-            {
-                revisions[j] = MemoryMarshal.Read<RevisionEntry>(new ReadOnlySpan<byte>(ptr, AtbtConstants.RevisionEntrySize));
-                ptr += AtbtConstants.RevisionEntrySize;
-            }
-
-            result[new DateTime(dateTicks, DateTimeKind.Utc)] = revisions;
+            var group = entries[i];
+            result[new DateTime(group.DateTicks, DateTimeKind.Utc)] =
+                new ReadOnlySpan<RevisionEntry>(_basePointer + group.EntriesOffset, group.Count).ToArray();
         }
 
         return result;
@@ -253,6 +284,26 @@ public unsafe class AtbtDataView : IDisposable
     {
         Dispose(disposing: true);
         GC.SuppressFinalize(this);
+    }
+
+    internal Dictionary<long, RevisionEntry[]> GetAllRevisionsByTicks()
+    {
+        if (!HasRevisions)
+        {
+            return [];
+        }
+
+        var cache = Volatile.Read(ref _revisionIndex) ?? GetOrBuildRevisionIndex();
+        var entries = cache.Entries;
+        var result = new Dictionary<long, RevisionEntry[]>(entries.Length);
+        for (var i = 0; i < entries.Length; i++)
+        {
+            var group = entries[i];
+            result[group.DateTicks] =
+                new ReadOnlySpan<RevisionEntry>(_basePointer + group.EntriesOffset, group.Count).ToArray();
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -282,5 +333,131 @@ public unsafe class AtbtDataView : IDisposable
         }
 
         _disposed = true;
+    }
+
+    private RevisionIndexCache GetOrBuildRevisionIndex()
+    {
+        var revisionsPtr = _basePointer + _header->RevisionsOffset;
+        var endPtr = _basePointer + _length;
+        var groupCount = *(int*)revisionsPtr;
+        if (groupCount < 0)
+        {
+            throw new InvalidDataException("Invalid ATBT revision group count.");
+        }
+
+        var entries = groupCount == 0
+            ? []
+            : new RevisionGroupIndexEntry[groupCount];
+
+        var ptr = revisionsPtr + 4;
+        var isSorted = true;
+        var previousTicks = long.MinValue;
+
+        for (var i = 0; i < groupCount; i++)
+        {
+            if (endPtr - ptr < AtbtConstants.ValueEntryWithRevisionBaseSize)
+            {
+                throw new InvalidDataException("ATBT revision group header exceeds payload bounds.");
+            }
+
+            var dateTicks = *(long*)ptr;
+            var revisionCount = *(ushort*)(ptr + 8);
+            ptr += AtbtConstants.ValueEntryWithRevisionBaseSize;
+
+            var groupBytes = (long)revisionCount * AtbtConstants.RevisionEntrySize;
+            if (groupBytes > endPtr - ptr)
+            {
+                throw new InvalidDataException("ATBT revision group entries exceed payload bounds.");
+            }
+
+            if (i > 0 && dateTicks < previousTicks)
+            {
+                isSorted = false;
+            }
+
+            previousTicks = dateTicks;
+            entries[i] = new RevisionGroupIndexEntry(dateTicks, ptr - _basePointer, revisionCount);
+            ptr += groupBytes;
+        }
+
+        var built = new RevisionIndexCache(entries, isSorted);
+        var existing = Interlocked.CompareExchange(ref _revisionIndex, built, null);
+        return existing ?? built;
+    }
+
+    private void ValidateLayout()
+    {
+        if (_footerOffset < AtbtConstants.HeaderSize || _footerOffset > _length - AtbtConstants.FooterSize)
+        {
+            throw new InvalidDataException("ATBT footer offset is outside payload bounds.");
+        }
+
+        var footer = (AtbtFooter*)(_basePointer + _footerOffset);
+        if (!footer->IsValid())
+        {
+            throw new InvalidDataException("Invalid ATBT footer magic.");
+        }
+
+        var observationCount = footer->ObservationCount;
+        if (observationCount < 0 || observationCount > int.MaxValue)
+        {
+            throw new InvalidDataException("Invalid ATBT observation count.");
+        }
+
+        if (_header->IndexEntrySize != AtbtConstants.IndexEntrySize
+            || _header->ValueEntrySize != AtbtConstants.ValueEntrySize)
+        {
+            throw new InvalidDataException("Unsupported ATBT entry sizes.");
+        }
+
+        var indexOffset = _header->IndexOffset;
+        if (indexOffset < AtbtConstants.HeaderSize || indexOffset > _length - sizeof(int))
+        {
+            throw new InvalidDataException("ATBT index offset is outside payload bounds.");
+        }
+
+        var indexCount = *(int*)(_basePointer + indexOffset);
+        if (indexCount < 0 || ((long)indexCount * AtbtConstants.IndexEntrySize) > _length - (indexOffset + sizeof(int)))
+        {
+            throw new InvalidDataException("ATBT index section exceeds payload bounds.");
+        }
+
+        var valuesOffset = _header->ValuesOffset;
+        if (valuesOffset < AtbtConstants.HeaderSize
+            || valuesOffset > _length
+            || (observationCount * AtbtConstants.ValueEntrySize) > _length - valuesOffset)
+        {
+            throw new InvalidDataException("ATBT values section exceeds payload bounds.");
+        }
+
+        if (HasRevisions)
+        {
+            var revisionsOffset = _header->RevisionsOffset;
+            if (revisionsOffset < AtbtConstants.HeaderSize || revisionsOffset > _length - sizeof(int))
+            {
+                throw new InvalidDataException("ATBT revisions offset is outside payload bounds.");
+            }
+
+            var groupCount = *(int*)(_basePointer + revisionsOffset);
+            if (groupCount < 0)
+            {
+                throw new InvalidDataException("Invalid ATBT revision group count.");
+            }
+        }
+    }
+
+    [StructLayout(LayoutKind.Auto)]
+    private readonly struct RevisionGroupIndexEntry(long dateTicks, long entriesOffset, ushort count)
+    {
+        public readonly long DateTicks = dateTicks;
+        public readonly long EntriesOffset = entriesOffset;
+        public readonly ushort Count = count;
+    }
+
+    private sealed class RevisionIndexCache(RevisionGroupIndexEntry[] entries, bool isSorted)
+    {
+        public RevisionGroupIndexEntry[] Entries { get; } = entries;
+
+        public bool IsSorted { get; } = isSorted;
     }
 }

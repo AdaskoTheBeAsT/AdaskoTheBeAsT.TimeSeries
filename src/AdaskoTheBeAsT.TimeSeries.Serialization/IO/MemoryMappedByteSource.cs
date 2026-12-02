@@ -40,20 +40,30 @@ public sealed unsafe class MemoryMappedByteSource : IAtbtByteSource
             FileOptions.RandomAccess);
 #pragma warning restore SCS0018 // Potential Path Traversal vulnerability was found
 
-        Length = _stream.Length;
+        try
+        {
+            Length = _stream.Length;
+            var mapAccess = access == FileAccess.Read
+                ? MemoryMappedFileAccess.Read
+                : MemoryMappedFileAccess.ReadWrite;
 
-        _mmf = MemoryMappedFile.CreateFromFile(
-            _stream,
-            mapName: null,
-            capacity: 0,
-            access == FileAccess.Read ? MemoryMappedFileAccess.Read : MemoryMappedFileAccess.ReadWrite,
-            HandleInheritability.None,
-            leaveOpen: false);
+            _mmf = MemoryMappedFile.CreateFromFile(
+                _stream,
+                mapName: null,
+                capacity: 0,
+                mapAccess,
+                HandleInheritability.None,
+                leaveOpen: false);
 
-        _accessor = _mmf.CreateViewAccessor(
-            0,
-            Length,
-            access == FileAccess.Read ? MemoryMappedFileAccess.Read : MemoryMappedFileAccess.ReadWrite);
+            _accessor = _mmf.CreateViewAccessor(0, Length, mapAccess);
+        }
+        catch
+        {
+            _accessor?.Dispose();
+            _mmf?.Dispose();
+            _stream.Dispose();
+            throw;
+        }
     }
 
     /// <inheritdoc />
@@ -79,7 +89,7 @@ public sealed unsafe class MemoryMappedByteSource : IAtbtByteSource
     /// <inheritdoc />
     public void ReleasePointer()
     {
-        if (_disposed || !_pointerAcquired)
+        if (!_pointerAcquired)
         {
             return;
         }
@@ -97,8 +107,8 @@ public sealed unsafe class MemoryMappedByteSource : IAtbtByteSource
             return;
         }
 
-        _disposed = true;
         ReleasePointer();
+        _disposed = true;
         _accessor.Dispose();
         _mmf.Dispose();
         _stream.Dispose();

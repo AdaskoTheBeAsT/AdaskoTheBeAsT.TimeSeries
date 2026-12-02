@@ -45,6 +45,13 @@ public readonly struct WalEntry
         IntegrityTag = [.. integrityTag];
     }
 
+    internal WalEntry(WalEntryHeader header, ImmutableArray<byte> payload, ImmutableArray<byte> integrityTag)
+    {
+        Header = header;
+        Payload = payload;
+        IntegrityTag = integrityTag;
+    }
+
     /// <summary>
     /// Gets the timestamp as DateTime.
     /// </summary>

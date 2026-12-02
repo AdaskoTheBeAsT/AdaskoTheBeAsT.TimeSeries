@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using AdaskoTheBeAsT.TimeSeries.Serialization;
@@ -166,7 +167,7 @@ public sealed class TimeSeriesReaderTests : IDisposable
 
         // Assert
         result.Should().NotBeNull();
-        result!.Value.Date.Should().Be(expectedDate);
+        result.Value.Date.Should().Be(expectedDate);
         result.Value.Value.Should().Be(expectedValue);
     }
 
@@ -200,7 +201,7 @@ public sealed class TimeSeriesReaderTests : IDisposable
 
         // Assert
         result.Should().NotBeNull();
-        result!.Value.Date.Should().Be(expectedDate);
+        result.Value.Date.Should().Be(expectedDate);
         result.Value.Value.Should().Be(expectedValue);
     }
 
@@ -452,9 +453,9 @@ public sealed class TimeSeriesReaderTests : IDisposable
 #pragma warning restore SEC0116,SCS0018 // Potential Path Traversal vulnerability was found where '{0}' in '{1}' may be tainted by user-controlled data from '{2}' in method '{3}'.
                 }
             }
-            catch
+            catch (Exception)
             {
-                // Ignore cleanup errors
+                Debug.WriteLine("Test file cleanup failed.");
             }
         }
 
@@ -467,9 +468,9 @@ public sealed class TimeSeriesReaderTests : IDisposable
 #pragma warning restore SCS0018 // Potential Path Traversal vulnerability was found where '{0}' in '{1}' may be tainted by user-controlled data from '{2}' in method '{3}'.
             }
         }
-        catch
+        catch (Exception)
         {
-            // Ignore cleanup errors
+            Debug.WriteLine("Test directory cleanup failed.");
         }
     }
 

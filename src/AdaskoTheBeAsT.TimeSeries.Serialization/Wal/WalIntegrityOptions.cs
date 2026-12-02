@@ -8,7 +8,7 @@ public sealed class WalIntegrityOptions
     /// <summary>
     /// Default integrity options (checksums on, no trailer tag).
     /// </summary>
-    public static WalIntegrityOptions Default { get; } = new();
+    public static WalIntegrityOptions Default => new();
 
     /// <summary>
     /// Gets or sets whether CRC-based checksums are computed and verified.

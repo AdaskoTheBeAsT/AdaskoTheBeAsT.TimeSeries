@@ -1,0 +1,3 @@
+[Core/RevisionEntrySerializerTests.cs]
+# These tests intentionally exercise the binary serializer's raw-pointer API.
+dotnet_diagnostic.S6640.severity = none

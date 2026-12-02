@@ -7,10 +7,10 @@ public sealed class WalOptions
     /// <summary>
     /// Default WAL options (fsync every write, checksums on, no HMAC).
     /// </summary>
-    public static WalOptions Default { get; } = new()
+    public static WalOptions Default => new()
     {
         Durability = DurabilityOptions.Default,
-        Integrity = WalIntegrityOptions.Default.Clone(),
+        Integrity = WalIntegrityOptions.Default,
     };
 
     /// <summary>

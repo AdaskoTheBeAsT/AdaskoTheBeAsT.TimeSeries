@@ -81,7 +81,7 @@ public class AtbtConstantsTests
         // Arrange & Act
         var size = AtbtConstants.RevisionEntrySize;
 
-        // Assert - ReleaseDate(8) + RevisionDate(8) + HasEmbargo(1) + EmbargoDate(8) + Flags(2) + Value(16) = 43
+        // Assert - the packed dates, presence flag, revision flags, and decimal occupy 43 bytes.
         size.Should().Be(43);
     }
 

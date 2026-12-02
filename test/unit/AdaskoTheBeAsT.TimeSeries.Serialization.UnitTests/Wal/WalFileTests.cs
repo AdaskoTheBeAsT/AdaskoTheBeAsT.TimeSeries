@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -15,7 +16,7 @@ public sealed class WalFileTests : IDisposable
 
     public WalFileTests()
     {
-        _testDirectory = Path.Combine(Path.GetTempPath(), "WalFileTests", Guid.NewGuid().ToString());
+        _testDirectory = Path.Combine(Path.GetTempPath(), nameof(WalFileTests), Guid.NewGuid().ToString());
         Directory.CreateDirectory(_testDirectory);
     }
 
@@ -28,9 +29,9 @@ public sealed class WalFileTests : IDisposable
                 Directory.Delete(_testDirectory, recursive: true);
             }
         }
-        catch
+        catch (Exception)
         {
-            // Ignore cleanup errors
+            Debug.WriteLine("Test directory cleanup failed.");
         }
     }
 
@@ -231,12 +232,10 @@ public sealed class WalFileTests : IDisposable
         bytes[WalConstants.FileHeaderSize + 10] ^= 0xFF; // Flip some bits
         File.WriteAllBytes(filePath, bytes);
 
-        // Act
-        using var wal2 = new WalFile(filePath, syncOnWrite: false);
-        var entries = wal2.ReadFrom(0);
-
-        // Assert - corrupted entry should be skipped
-        entries.Should().BeEmpty();
+        Assert.Throws<InvalidDataException>(() =>
+        {
+            using var wal2 = new WalFile(filePath, syncOnWrite: false);
+        });
     }
 
     [Fact]
@@ -276,12 +275,10 @@ public sealed class WalFileTests : IDisposable
         bytes[payloadSizeOffset + 3] = 0x7F;
         File.WriteAllBytes(filePath, bytes);
 
-        // Act
-        using var wal2 = new WalFile(filePath, syncOnWrite: false);
-        var entries = wal2.ReadFrom(0);
-
-        // Assert - entry with invalid payload size should be skipped
-        entries.Should().BeEmpty();
+        Assert.Throws<InvalidDataException>(() =>
+        {
+            using var wal2 = new WalFile(filePath, syncOnWrite: false);
+        });
     }
 
     [Fact]
@@ -443,12 +440,10 @@ public sealed class WalFileTests : IDisposable
         bytes[^1] ^= 0xFF;
         File.WriteAllBytes(filePath, bytes);
 
-        // Act
-        using var wal2 = new WalFile(filePath, options);
-        var entries = wal2.ReadFrom(0);
-
-        // Assert
-        entries.Should().BeEmpty();
+        Assert.Throws<InvalidDataException>(() =>
+        {
+            using var wal2 = new WalFile(filePath, options);
+        });
     }
 
     [Fact]

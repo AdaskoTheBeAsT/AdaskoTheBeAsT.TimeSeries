@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Threading.Tasks;
 using AdaskoTheBeAsT.TimeSeries.Serialization;
@@ -15,7 +16,7 @@ public sealed class CompactionServiceTests : IDisposable
 
     public CompactionServiceTests()
     {
-        _testDirectory = Path.Combine(Path.GetTempPath(), "CompactionServiceTests", Guid.NewGuid().ToString());
+        _testDirectory = Path.Combine(Path.GetTempPath(), nameof(CompactionServiceTests), Guid.NewGuid().ToString());
         Directory.CreateDirectory(_testDirectory);
     }
 
@@ -28,9 +29,9 @@ public sealed class CompactionServiceTests : IDisposable
                 Directory.Delete(_testDirectory, recursive: true);
             }
         }
-        catch
+        catch (Exception)
         {
-            // Ignore cleanup errors
+            Debug.WriteLine("Test directory cleanup failed.");
         }
     }
 
@@ -222,7 +223,7 @@ public sealed class CompactionServiceTests : IDisposable
         }
 
         // Wait for background compaction
-        await Task.Delay(500);
+        await Task.Delay(500, TestContext.Current.CancellationToken);
 
         // Assert
         File.Exists(basePath + ".atbt").Should().BeTrue();
@@ -361,11 +362,11 @@ public sealed class CompactionServiceTests : IDisposable
     }
 
     [Fact]
-    public void Delete_ShouldPersistAcrossCompaction()
+    public void Delete_ShouldRemoveRowAndShiftPositionalIndicesAcrossCompaction()
     {
         // Arrange
         var basePath = GetTestBasePath();
-        var options = new TimeSeriesOptions { EnableBackgroundCompaction = false };
+        var options = new TimeSeriesOptions { EnableBackgroundCompaction = false, CompactOnClose = false };
 
         using (var service = new CompactionService(basePath, options))
         {
@@ -381,10 +382,125 @@ public sealed class CompactionServiceTests : IDisposable
         // Reopen and verify
         using var service2 = new CompactionService(basePath, options);
 
-        // Assert - deleted index should not be accessible
-        service2.TryGetLatestValue(0, out _).Should().BeFalse();
-        service2.TryGetLatestValue(1, out var value1).Should().BeTrue();
-        value1.Should().Be(200m);
+        // The compacted format uses positions, not persistent observation IDs.
+        service2.TryGetLatestValue(0, out var value).Should().BeTrue();
+        value.Should().Be(200m);
+        service2.TryGetLatestValue(1, out _).Should().BeFalse();
+    }
+
+    [Fact]
+    public void ForceCompaction_WithOnlyTombstones_ShouldPersistEmptyFile()
+    {
+        var basePath = GetTestBasePath();
+        var options = new TimeSeriesOptions { EnableBackgroundCompaction = false, CompactOnClose = false };
+
+        using (var service = new CompactionService(basePath, options))
+        {
+            service.AddValue(0, new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc), 100m);
+            service.ForceCompaction();
+            service.Delete(0);
+            service.ForceCompaction();
+
+            service.TryGetLatestValue(0, out _).Should().BeFalse();
+            using var source = new MemoryMappedByteSource(basePath + ".atbt");
+            using var reader = new TimeSeriesReader(source);
+            reader.ObservationCount.Should().Be(0);
+        }
+
+        using var reopened = new CompactionService(basePath, options);
+        reopened.TryGetLatestValue(0, out _).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ForceCompaction_WithDeletedRevisionHistory_ShouldNotResurrectObservation(bool persistFirst)
+    {
+        var basePath = GetTestBasePath();
+        var options = new TimeSeriesOptions { EnableBackgroundCompaction = false, CompactOnClose = false };
+        var date = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        using (var service = new CompactionService(basePath, options))
+        {
+            service.AddValue(0, date, 100m);
+            if (persistFirst)
+            {
+                service.ForceCompaction();
+            }
+
+            var revision = new RevisionEntry(date, date.AddSeconds(1), null, RevisionKinds.None, 200m);
+            service.AddRevision(0, in revision);
+            service.Delete(0);
+            service.ForceCompaction();
+
+            service.TryGetLatestValue(0, out _).Should().BeFalse();
+            using var source = new MemoryMappedByteSource(basePath + ".atbt");
+            using var reader = new TimeSeriesReader(source);
+            reader.ObservationCount.Should().Be(0);
+            reader.GetRevisions(date).Should().BeEmpty();
+        }
+
+        using var reopened = new CompactionService(basePath, options);
+        reopened.TryGetLatestValue(0, out _).Should().BeFalse();
+    }
+
+    [Fact]
+    public void ForceCompaction_ShouldPreserveCompleteRevisionHistoryAcrossReopen()
+    {
+        var basePath = GetTestBasePath();
+        var options = new TimeSeriesOptions { EnableBackgroundCompaction = false, CompactOnClose = false };
+        var date = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var first = new RevisionEntry(date, date.AddSeconds(1), null, RevisionKinds.None, 150m);
+        var second = new RevisionEntry(date, date.AddSeconds(2), null, RevisionKinds.None, 150m);
+        var third = new RevisionEntry(date, date.AddSeconds(3), null, RevisionKinds.None, 200m);
+
+        using (var service = new CompactionService(basePath, options))
+        {
+            service.AddValue(0, date, 100m);
+            service.AddRevision(0, in first);
+            service.AddRevision(0, in second);
+            service.ForceCompaction();
+            service.GetRevisions(0).Should().Equal(second, first);
+
+            service.AddRevision(0, in third);
+            service.GetRevisions(0).Should().Equal(third, second, first);
+            service.ForceCompaction();
+            service.GetRevisions(0).Should().Equal(third, second, first);
+        }
+
+        using var reopened = new CompactionService(basePath, options);
+        reopened.GetRevisions(0).Should().Equal(third, second, first);
+        reopened.GetRevisions(-1).Should().BeEmpty();
+        reopened.GetRevisions(1).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void ForceCompaction_ShouldAssociateRevisionHistoryWithShiftedPosition()
+    {
+        var basePath = GetTestBasePath();
+        var options = new TimeSeriesOptions { EnableBackgroundCompaction = false, CompactOnClose = false };
+        var date = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var revision = new RevisionEntry(date.AddDays(1), date.AddDays(2), null, RevisionKinds.None, 250m);
+
+        using (var service = new CompactionService(basePath, options))
+        {
+            service.AddValue(0, date, 100m);
+            service.AddValue(1, date.AddDays(1), 200m);
+            service.AddRevision(1, in revision);
+            service.ForceCompaction();
+            service.Delete(0);
+            service.ForceCompaction();
+
+            service.GetRevisions(0).Should().Equal(revision);
+            service.GetRevisions(1).Should().BeEmpty();
+            service.Delete(0);
+            service.GetRevisions(0).Should().BeEmpty();
+            service.ForceCompaction();
+        }
+
+        using var reopened = new CompactionService(basePath, options);
+        reopened.GetRevisions(0).Should().BeEmpty();
+        reopened.TryGetLatestValue(0, out _).Should().BeFalse();
     }
 
     [Fact]

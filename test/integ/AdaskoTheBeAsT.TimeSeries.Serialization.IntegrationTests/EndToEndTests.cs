@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -44,7 +45,7 @@ public sealed class EndToEndTests : IDisposable
 
         // Assert
         result.Should().NotBeNull();
-        result!.Value.Date.Should().Be(date);
+        result.Value.Date.Should().Be(date);
         result.Value.Value.Should().Be(value);
     }
 
@@ -75,12 +76,12 @@ public sealed class EndToEndTests : IDisposable
 
         var first = reader.GetFirst();
         first.Should().NotBeNull();
-        first!.Value.Date.Should().Be(observations[0].Item1);
+        first.Value.Date.Should().Be(observations[0].Item1);
         first.Value.Value.Should().Be(observations[0].Item2);
 
         var last = reader.GetLatest();
         last.Should().NotBeNull();
-        last!.Value.Date.Should().Be(observations[^1].Item1);
+        last.Value.Date.Should().Be(observations[^1].Item1);
         last.Value.Value.Should().Be(observations[^1].Item2);
     }
 
@@ -96,7 +97,7 @@ public sealed class EndToEndTests : IDisposable
         using (var writer = new TimeSeriesWriter(filePath, createNew: true))
         {
             const int batchSize = 10_000;
-            for (int batch = 0; batch < count / batchSize; batch++)
+            for (var batch = 0; batch < count / batchSize; batch++)
             {
                 var observations = Enumerable.Range(batch * batchSize, batchSize)
                     .Select(i => (baseDate.AddDays(i), (decimal)(i * 1.5)))
@@ -215,7 +216,7 @@ public sealed class EndToEndTests : IDisposable
         var reader = scope6.Reader;
 
         // Assert
-        for (int i = 0; i < testValues.Length; i++)
+        for (var i = 0; i < testValues.Length; i++)
         {
             var result = reader.GetAt(i);
             result.Value.Should().Be(testValues[i], $"Value at index {i} should match");
@@ -274,7 +275,7 @@ public sealed class EndToEndTests : IDisposable
                 using var scope8 = ReaderScope.FromFile(filePath);
                 var reader = scope8.Reader;
 
-                for (int i = 0; i < 100; i++)
+                for (var i = 0; i < 100; i++)
                 {
                     var index = (readerIndex * 100 + i) % 1000;
                     var result = reader.GetAt(index);
@@ -323,9 +324,9 @@ public sealed class EndToEndTests : IDisposable
 #pragma warning restore SEC0116,SCS0018 // Potential Path Traversal vulnerability was found where '{0}' in '{1}' may be tainted by user-controlled data from '{2}' in method '{3}'.
                 }
             }
-            catch
+            catch (Exception)
             {
-                // Ignore cleanup errors
+                Debug.WriteLine("Integration test file cleanup failed.");
             }
         }
 
@@ -338,9 +339,9 @@ public sealed class EndToEndTests : IDisposable
 #pragma warning restore SCS0018 // Potential Path Traversal vulnerability was found where '{0}' in '{1}' may be tainted by user-controlled data from '{2}' in method '{3}'.
             }
         }
-        catch
+        catch (Exception)
         {
-            // Ignore cleanup errors
+            Debug.WriteLine("Integration test directory cleanup failed.");
         }
     }
 

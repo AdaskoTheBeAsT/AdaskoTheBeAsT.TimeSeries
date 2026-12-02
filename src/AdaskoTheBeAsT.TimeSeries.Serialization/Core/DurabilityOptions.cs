@@ -10,7 +10,7 @@ public sealed class DurabilityOptions
     /// <summary>
     /// Default durability: flush every write with fsync using write-through handles.
     /// </summary>
-    public static DurabilityOptions Default { get; } = new();
+    public static DurabilityOptions Default => new();
 
     /// <summary>
     /// Controls when to flush writes.
@@ -31,4 +31,16 @@ public sealed class DurabilityOptions
     /// Whether to open file handles with write-through semantics when fsync is enabled.
     /// </summary>
     public bool UseWriteThrough { get; set; } = true;
+
+    /// <summary>
+    /// Creates a shallow copy of this durability configuration.
+    /// </summary>
+    /// <returns>A cloned <see cref="DurabilityOptions"/> instance.</returns>
+    public DurabilityOptions Clone() => new()
+    {
+        FlushPolicy = FlushPolicy,
+        FlushInterval = FlushInterval,
+        EnableFsync = EnableFsync,
+        UseWriteThrough = UseWriteThrough,
+    };
 }

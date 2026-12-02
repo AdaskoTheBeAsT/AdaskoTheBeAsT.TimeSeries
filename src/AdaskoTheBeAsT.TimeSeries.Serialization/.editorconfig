@@ -1,0 +1,4 @@
+[*.cs]
+# This binary-format library deliberately uses pointer-based, zero-copy access.
+# S6640 prohibits unsafe code categorically; retain the other safety analyzers.
+dotnet_diagnostic.S6640.severity = none

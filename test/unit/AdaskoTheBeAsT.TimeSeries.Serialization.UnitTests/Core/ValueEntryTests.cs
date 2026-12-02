@@ -76,6 +76,7 @@ public class ValueEntryTests
         value.Should().Be(expectedValue);
     }
 
+#pragma warning disable MA0244
     [Theory]
     [InlineData(0)]
     [InlineData(-123.456)]
@@ -91,6 +92,7 @@ public class ValueEntryTests
         // Assert
         value.Should().Be(expectedValue);
     }
+#pragma warning restore MA0244
 
     [Fact]
     public void Equals_ShouldReturnTrue_WhenEntriesAreEqual()

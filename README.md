@@ -6,13 +6,13 @@
 
 <br><br>
 
-[![.NET](https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com/)
+[![.NET](https://img.shields.io/badge/.NET-11.0-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com/)
 [![License](https://img.shields.io/badge/License-AGPLv3-green?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blue?style=flat-square)](https://github.com/AdaskoTheBeAsT/AdaskoTheBeAsT.TimeSeries)
 
 **A blazing-fast, zero-allocation time series serialization library for .NET**
 
-Sub-nanosecond reads | 7.6M writes/sec | Memory-mapped I/O | Cross-platform
+Sub-nanosecond reads | 10M+ WAL writes/sec | 66 ms 1M-row compaction | Memory-mapped I/O | Cross-platform
 
 </div>
 
@@ -79,11 +79,12 @@ Query by date ───────► O(n)    Binary search ──────�
 
 ## Features
 
-- **Zero-allocation read operations** - Core structure reads are sub-nanosecond
-- **High-throughput writes** - Up to 7.6 million observations per second
-- **Memory-mapped file support** - Efficient access to large time series files
-- **O(log n) binary search** - Consistent performance across all dataset sizes
-- **Compact binary format (ATBT)** - Efficient storage with index support
+- **Zero-allocation read operations** - Core structure reads are sub-nanosecond, with zero-copy `GetRangeSpan` and O(log n) interpolation + exponential search
+- **High-throughput durable writes** - 10.1M buffered WAL writes/sec (0 B alloc), 2.1M HMAC-SHA256 WAL writes/sec (0 B alloc), and 13.4M obs/sec batched store ingestion
+- **Streaming WAL & compaction** - Single-pass 1M-record WAL recovery in 57 ms and 1M-row streaming compaction in 66.6 ms with constant 145 KB allocation
+- **Dense + flat in-memory MemTable** - ~15.6 ns random reads, 25.9 ns `GetLatest`, and 182 ns range queries on 100K observations
+- **Memory-mapped file support** - Efficient access to large time series files via pluggable `IAtbtByteSource`
+- **Compact binary format (ATBT)** - 36 bytes/observation (index + value), optional revision history with cached O(log G) lookups, CRC32/CRC64, and precomputed-midstate HMAC-SHA256
 
 ## Installation (soon)
 
@@ -219,15 +220,66 @@ Benchmarks run on:
 - Writing **100K observations** takes only **~13ms** (~7.6 million obs/sec throughput)
 - Memory allocation is **constant** (~5 KB) regardless of batch size
 
+### End-to-End Store, WAL, Compaction & Recovery Benchmarks (.NET 11.0)
+
+Reproducible warmed `--baseline` benchmarks (`BenchmarkDotNet v0.16.0-preview.2`, `.NET 11.0.0`, `X64 RyuJIT x86-64-v3`, `DOTNET_TieredCompilation=0`, Windows 11, 13th Gen Intel Core i9-13980HX). All Tier 1 optimizations preserve 100% v1 binary format compatibility.
+
+#### Store Queries, MemTable & Revisions
+
+| Benchmark | Dataset | Before Optimization | After Optimization | Speedup | Allocated |
+|-----------|---------|--------------------:|-------------------:|--------:|----------:|
+| `TimeSeriesStoreQuery.MemoryRange100` | 100K obs | 9.16 ms *(11.47 ms `01`)* | **182.0 ns** | **50,360x** *(63,035x)* | 2.69 MB -> **2.37 KB** |
+| `TimeSeriesStoreQuery.MemoryLatest` | 100K obs | 434.38 us *(565.65 us `01`)* | **25.9 ns** | **16,765x** *(21,831x)* | 391.44 KB -> **0 B** |
+| `TimeSeriesStoreQuery.MemoryRangeWide` | 100K obs | 74.10 ms *(98.85 ms `01`)* | **19.95 us** | **3,714x** *(4,955x)* | 4.53 MB -> **234.42 KB** |
+| `TimeSeriesStoreQuery.FileRange100` | 100K obs | 2.28 us *(143.52 us `01`)* | **152.8 ns** | **14.9x** *(939x)* | 14.70 KB -> **2.37 KB** |
+| `TimeSeriesStoreQuery.MemoryReads1000` | 100K obs | 151.3 ns | **27.0 ns** | **5.61x** | **0 B** |
+| `TimeSeriesStoreQuery.FileReads1000` | 100K obs | 42.8 ns *(147.41 us `01`)* | **27.9 ns** | **1.54x** *(5,291x)* | **0 B** |
+| `TimeSeriesStoreQuery.RetainedReaderReads1000` | 100K obs | 3.3 ns *(4.7 ns `01`)* | **3.3 ns** | 1.00x *(1.40x)* | **0 B** |
+| `MemTable.Insert1000` | 100K obs | 226.3 ns | **19.7 ns** | **11.5x** | 72 B -> **0 B** |
+| `MemTable.RandomReads1000` | 100K obs | 133.1 ns | **15.6 ns** | **8.54x** | **0 B** |
+| `MemTable.CreateSnapshot` | 100K obs | 1.72 ms | **854.20 us** | **2.02x** | 4.61 MB |
+| `StoreRevision.ReadHistory` (Persisted) | 1K revs | 18.70 us *(25.20 us `B4`)* | **1.81 us** | **10.3x** *(13.9x)* | 138.05 KB -> **42.02 KB** |
+| `StoreRevision.ReadHistory` (MemTable) | 1K revs | 25.35 us | **6.07 us** | **4.17x** | 96.06 KB -> **42.02 KB** |
+
+#### WAL Writes, Recovery, Truncation, Compaction & Real NBP Data
+
+| Benchmark | Scenario | Baseline (`01` / Pre-Opt) | After Optimization | Speedup | Allocated |
+|-----------|----------|--------------------------:|-------------------:|--------:|----------:|
+| `RealData.StoreBatch` (5,811 NBP rows) | WriteThrough | 993.02 ms *(1.27 s `01`)* | **975.05 us** (~6.0M obs/s) | **1,018x** *(1,303x)* | 590.23 KB -> **181.62 KB** |
+| `RealData.StoreBatch` (5,811 NBP rows) | Buffered | 37.89 ms *(41.99 ms `01`)* | **433.31 us** (~13.4M obs/s) | **87.4x** *(96.9x)* | 590.23 KB -> **181.62 KB** |
+| `RealData.WriterBatch` (5,811 NBP rows) | Buffered | 60.89 us *(72.30 us `01`)* | **54.41 us** (~106.8M obs/s) | **1.12x** *(1.33x)* | **0 B** |
+| `Wal.AppendValues100` | Buffered, No-HMAC | 6.69 us *(8.53 us `01`)* | **98.9 ns** (~10.1M ops/s) | **67.7x** *(86.3x)* | 32 B -> **0 B** |
+| `Wal.AppendValues100` | Buffered, HMAC-SHA256 | 9.33 us *(11.53 us `01`)* | **476.9 ns** (~2.1M ops/s) | **19.6x** *(24.2x)* | 322 B -> **0 B** |
+| `WalRecovery.RecoverStore` | 1M records, No-HMAC | 8.48 s (`01`) | **57.12 ms** (~17.5M rec/s) | **148.4x** | 64.07 MB (MemTable) |
+| `WalRecovery.OpenWal` | 1M records, No-HMAC | 3.81 s (`01`) | **29.57 ms** (~33.8M rec/s) | **129.0x** | **65.04 KB** |
+| `WalRecovery.RecoverStore` | 1M records, HMAC-SHA256 | 10.48 s (`01`) | **535.23 ms** | **19.6x** | 64.07 MB (MemTable) |
+| `WalRecovery.OpenWal` | 1M records, HMAC-SHA256 | 6.11 s (`01`) | **504.46 ms** | **12.1x** | **65.45 KB** |
+| `WalTruncation.TruncateKeep100` | 1M records | 3.22 s (`01`) | **35.16 ms** | **91.6x** | **65.12 KB** |
+| `Compaction.Compact100NewValues` | 10K persisted rows | 6.84 ms *(8.78 ms `01`)* | **4.76 ms** | **1.44x** *(1.84x)* | 4.64 MB -> **144.62 KB** |
+| `Compaction.Compact100NewValues` | 100K persisted rows | 27.63 ms *(29.24 ms `01`)* | **10.80 ms** | **2.56x** *(2.71x)* | 41.80 MB -> **144.62 KB** |
+| `Compaction.Compact100NewValues` | 1M persisted rows | 325.51 ms *(327.44 ms `01`)* | **66.62 ms** | **4.89x** *(4.92x)* | **381.51 MB -> 144.62 KB** |
+| `CompactedStoreRecovery` | 10K rows, HMAC-SHA256 | 702.20 us | **579.27 us** | **1.21x** | 141.61 KB -> **80.12 KB** |
+| `WriterGrowth.Append1000` | 100K obs, Grow=False | 42.86 us *(92.13 us `01`)* | **29.41 us** | **1.46x** *(3.13x)* | **0 B** |
+
+*`01` = original pre-optimization baseline (`BenchmarkDotNet.Artifacts/optimization/01-baseline`); `B4` = retained-reader checkpoint (`BenchmarkDotNet.Artifacts/optimization/B4-retained-reader-repeat`); full JSON/CSV/Markdown results are saved under `BenchmarkDotNet.Artifacts/part2-tier1/20261202/results/`.*
+
+**What drove these gains (all v1-format compatible):**
+- **Single-pass zero-alloc WAL scan/replay & streaming truncation**: 256 KiB pooled `RandomAccess.Read` with struct visitors (`ScanEntries<TVisitor>`) and deferred startup scan (`ScanAndRecover<TVisitor>`).
+- **Single-pass streaming compaction with in-flight SHA-256**: 256 KiB pooled `HashedBufferedWriter` computes `Crc64` and `SHA256` on the fly with zero seeks, cached persisted file digests, and `O(N + G)` revision merging, cutting 1M-row compaction allocation by **2,700x** (381.5 MB -> 144.6 KB).
+- **Precomputed-midstate `HmacSha256BlockProtector`**: caches RFC 2104 `ipad`/`opad` SHA-256 midstates with zero-allocation managed SHA-256 compression (ARM64 intrinsics + scalar fast path) for records up to 1 KB.
+- **Single-buffer WAL append & batched writes**: contiguous `stackalloc` record encoding with reusable `Crc32`, 64 KiB buffered stream for non-`EveryWrite` policies, and batched `AppendValuesBatch`.
+- **Dense append array + flat inline-slot `MemTable`**: replaces `SortedDictionary`/`SortedSet` with contiguous `ValueSlot[]` + `Dictionary<int, ValueSlot>`, O(1) bounds/count tracking, and O(log M) range queries.
+- **Interpolation + exponential search & zero-copy ranges**: `InterpolationBinarySearch` + `ExponentialUpperBound`, zero-copy `TimeSeriesReader.GetRangeSpan`, cached O(log G) `AtbtDataView.GetRevisions`, and direct unaligned `RevisionEntry` serialization.
+
 ### Performance Summary
 
 | Category | Rating | Notes |
 |----------|--------|-------|
 | **Core Structures** | ⭐⭐⭐⭐⭐ | Sub-nanosecond read operations, zero allocations |
-| **Read Operations** | ⭐⭐⭐⭐⭐ | Instantaneous direct access, excellent span support |
-| **Write Operations** | ⭐⭐⭐⭐⭐ | ~7.6M observations/sec write throughput |
-| **Memory Efficiency** | ⭐⭐⭐⭐⭐ | Minimal allocations, constant overhead |
-| **Binary Search** | ⭐⭐⭐⭐⭐ | O(log n) consistent performance across all cases |
+| **Read & Range Operations** | ⭐⭐⭐⭐⭐ | 2.7–3.3 ns retained reads, 152.8 ns persisted range, 182 ns MemTable range (100K obs) |
+| **WAL & Store Writes** | ⭐⭐⭐⭐⭐ | 10.1M buffered WAL writes/sec (0 B alloc), 13.4M obs/sec real-data batch ingestion |
+| **Compaction & Recovery** | ⭐⭐⭐⭐⭐ | 1M-row compaction in 66.6 ms (145 KB alloc), 1M-record WAL recovery in 57.1 ms |
+| **Memory Efficiency** | ⭐⭐⭐⭐⭐ | Zero-alloc hot paths and constant 145 KB compaction footprint |
 
 ## File Format (ATBT)
 
@@ -654,7 +706,7 @@ var walOptions = new WalIntegrityOptions
 **Security features:**
 - **Constant-time comparison** - Prevents timing attacks via `CryptographicOperations.FixedTimeEquals`
 - **Configurable tag length** - 1-32 bytes (trade-off between security and space)
-- **Incremental hashing** - Efficient for large payloads
+- **Precomputed RFC 2104 midstates** - Zero-allocation SHA-256 fast path (ARM64 intrinsics + scalar) for WAL records up to 1 KB, with `IncrementalHash` fallback for larger payloads
 
 ---
 
@@ -722,8 +774,12 @@ dotnet test test/unit/AdaskoTheBeAsT.TimeSeries.Serialization.UnitTests
 # Integration tests
 dotnet test test/integ/AdaskoTheBeAsT.TimeSeries.Serialization.IntegrationTests
 
-# Performance benchmarks (full - ~15-20 minutes)
-dotnet run -c Release --project test/performance/AdaskoTheBeAsT.TimeSeries.Serialization.PerformanceTests -- --filter *
+# Baseline correctness and real process-termination crash validation
+dotnet run -c Release --project test/performance/AdaskoTheBeAsT.TimeSeries.Serialization.PerformanceTests -- --validate-baseline
+dotnet run -c Release --project test/performance/AdaskoTheBeAsT.TimeSeries.Serialization.PerformanceTests -- --validate-crashes
+
+# Reproducible warmed baseline benchmarks
+dotnet run -c Release --project test/performance/AdaskoTheBeAsT.TimeSeries.Serialization.PerformanceTests -- --baseline --filter *
 
 # Quick benchmarks (rapid verification - ~1 minute)
 dotnet run -c Release --project test/performance/AdaskoTheBeAsT.TimeSeries.Serialization.PerformanceTests -- --filter * --quick

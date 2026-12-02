@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Hashing;
 using System.Linq;
@@ -16,10 +17,10 @@ public sealed class TimeSeriesWriter : IDisposable
 {
     private const int DefaultInitialCapacity = 1000;
     private const int GrowthFactor = 2;
+    private const int MaxCapacity = int.MaxValue / AtbtConstants.ValueEntrySize;
+    private const int GrowthChunkObservations = 4096;
 
-    private readonly FileStream _stream;
-    private readonly BinaryWriter _writer;
-    private readonly Crc64 _runningChecksum;
+    private readonly string _filePath;
     private readonly byte[] _valueBuffer;
     private readonly byte[] _indexBuffer;
     private readonly byte[] _footerBuffer;
@@ -28,10 +29,14 @@ public sealed class TimeSeriesWriter : IDisposable
     private readonly FlushPolicy _flushPolicy;
     private readonly bool _enableFsync;
     private readonly TimeSpan _flushInterval;
+    private FileStream _stream;
+    private BinaryWriter _writer;
+    private Crc64 _runningChecksum;
     private AtbtHeader _header;
     private long _currentObservationCount;
     private int _currentCapacity;
     private long _lastFlushTicks;
+    private Exception? _fault;
     private bool _disposed;
 
     /// <summary>
@@ -44,11 +49,12 @@ public sealed class TimeSeriesWriter : IDisposable
     public TimeSeriesWriter(string filePath, bool createNew = false, int initialCapacity = DefaultInitialCapacity, DurabilityOptions? durabilityOptions = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
-        if (initialCapacity <= 0)
+        if (initialCapacity <= 0 || initialCapacity > MaxCapacity)
         {
-            throw new ArgumentOutOfRangeException(nameof(initialCapacity), "Initial capacity must be positive.");
+            throw new ArgumentOutOfRangeException(nameof(initialCapacity), $"Initial capacity must be between 1 and {MaxCapacity}.");
         }
 
+        _filePath = filePath;
         _durabilityOptions = durabilityOptions ?? DurabilityOptions.Default;
         _flushPolicy = _durabilityOptions.FlushPolicy;
         _enableFsync = _durabilityOptions.EnableFsync;
@@ -59,38 +65,38 @@ public sealed class TimeSeriesWriter : IDisposable
         _revisions = new Dictionary<long, List<RevisionEntry>>();
         _runningChecksum = new Crc64();
 
-        if (createNew)
+        if (!createNew && !File.Exists(filePath))
         {
-#pragma warning disable SCS0018 // Potential Path Traversal vulnerability was found where '{0}' in '{1}' may be tainted by user-controlled data from '{2}' in method '{3}'.
-            _stream = new FileStream(
-                filePath,
-                FileMode.Create,
-                FileAccess.ReadWrite,
-                FileShare.Read,
-                4096,
-                GetFileOptions());
-#pragma warning restore SCS0018 // Potential Path Traversal vulnerability was found where '{0}' in '{1}' may be tainted by user-controlled data from '{2}' in method '{3}'.
-            _writer = new BinaryWriter(_stream);
-            InitializeNewFile(initialCapacity);
+            throw new FileNotFoundException("ATBT file not found.", filePath);
         }
-        else
-        {
-            if (!File.Exists(filePath))
-            {
-                throw new FileNotFoundException("ATBT file not found.", filePath);
-            }
 
 #pragma warning disable SCS0018 // Potential Path Traversal vulnerability was found where '{0}' in '{1}' may be tainted by user-controlled data from '{2}' in method '{3}'.
-            _stream = new FileStream(
-                filePath,
-                FileMode.Open,
-                FileAccess.ReadWrite,
-                FileShare.Read,
-                4096,
-                GetFileOptions());
+        _stream = new FileStream(
+            filePath,
+            createNew ? FileMode.Create : FileMode.Open,
+            FileAccess.ReadWrite,
+            FileShare.Read,
+            4096,
+            GetFileOptions());
 #pragma warning restore SCS0018 // Potential Path Traversal vulnerability was found where '{0}' in '{1}' may be tainted by user-controlled data from '{2}' in method '{3}'.
-            _writer = new BinaryWriter(_stream);
-            LoadExistingHeader();
+        _writer = new BinaryWriter(_stream);
+
+        try
+        {
+            if (createNew)
+            {
+                InitializeNewFile(initialCapacity);
+            }
+            else
+            {
+                LoadExistingHeader();
+            }
+        }
+        catch
+        {
+            _writer.Dispose();
+            _stream.Dispose();
+            throw;
         }
     }
 
@@ -113,6 +119,8 @@ public sealed class TimeSeriesWriter : IDisposable
     /// <returns>True if the revision was added; false if it was a duplicate.</returns>
     public bool AddRevision(DateTime observationDate, in RevisionEntry revision)
     {
+        ThrowIfUnavailable();
+
         var dateTicks = observationDate.Ticks;
 
         if (!_revisions.TryGetValue(dateTicks, out var revisionList))
@@ -125,6 +133,11 @@ public sealed class TimeSeriesWriter : IDisposable
         if (revisionList.Count > 0 && revisionList[^1].EqualsIgnoringRevisionDate(revision))
         {
             return false;
+        }
+
+        if (revisionList.Count >= ushort.MaxValue)
+        {
+            throw new InvalidOperationException($"Cannot store more than {ushort.MaxValue} revisions for a single observation date.");
         }
 
         revisionList.Add(revision);
@@ -140,6 +153,8 @@ public sealed class TimeSeriesWriter : IDisposable
     /// <returns>Number of revisions actually added (excluding duplicates).</returns>
     public int AddRevisions(DateTime observationDate, ReadOnlySpan<RevisionEntry> revisions)
     {
+        ThrowIfUnavailable();
+
         var added = 0;
         foreach (ref readonly var revision in revisions)
         {
@@ -159,6 +174,8 @@ public sealed class TimeSeriesWriter : IDisposable
     /// <returns>Read-only list of revisions, or empty if none.</returns>
     public IReadOnlyList<RevisionEntry> GetRevisions(DateTime observationDate)
     {
+        ThrowIfUnavailable();
+
         return _revisions.TryGetValue(observationDate.Ticks, out var list)
             ? list
             : [];
@@ -172,16 +189,17 @@ public sealed class TimeSeriesWriter : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Append(DateTime date, decimal value)
     {
+        ThrowIfUnavailable();
         EnsureCapacity(1);
 
-        var valueOffset = _header.ValuesOffset + (_currentObservationCount * AtbtConstants.ValueEntrySize);
+        var valueOffset = checked(_header.ValuesOffset + (_currentObservationCount * AtbtConstants.ValueEntrySize));
         WriteValueEntry(valueOffset, date, value);
 
-        var indexOffset = _header.IndexOffset + 4 + (_currentObservationCount * AtbtConstants.IndexEntrySize);
-        WriteIndexEntry(indexOffset, date, (int)(_currentObservationCount * AtbtConstants.ValueEntrySize));
+        var indexOffset = checked(_header.IndexOffset + 4 + (_currentObservationCount * AtbtConstants.IndexEntrySize));
+        WriteIndexEntry(indexOffset, date, checked((int)(_currentObservationCount * AtbtConstants.ValueEntrySize)));
 
         _stream.Position = _header.IndexOffset;
-        _writer.Write((int)(_currentObservationCount + 1));
+        _writer.Write(checked((int)(_currentObservationCount + 1)));
 
         _currentObservationCount++;
         WriteFooter();
@@ -198,6 +216,8 @@ public sealed class TimeSeriesWriter : IDisposable
     public void AppendBatch(ReadOnlySpan<(DateTime Date, decimal Value)> observations)
 #pragma warning restore MA0051 // Method is too long
     {
+        ThrowIfUnavailable();
+
         if (observations.IsEmpty)
         {
             return;
@@ -205,11 +225,11 @@ public sealed class TimeSeriesWriter : IDisposable
 
         EnsureCapacity(observations.Length);
 
-        var startValueOffset = _header.ValuesOffset + (_currentObservationCount * AtbtConstants.ValueEntrySize);
-        var startIndexOffset = _header.IndexOffset + 4 + (_currentObservationCount * AtbtConstants.IndexEntrySize);
+        var startValueOffset = checked(_header.ValuesOffset + (_currentObservationCount * AtbtConstants.ValueEntrySize));
+        var startIndexOffset = checked(_header.IndexOffset + 4 + (_currentObservationCount * AtbtConstants.IndexEntrySize));
 
-        var totalValueBytes = observations.Length * AtbtConstants.ValueEntrySize;
-        var totalIndexBytes = observations.Length * AtbtConstants.IndexEntrySize;
+        var totalValueBytes = checked(observations.Length * AtbtConstants.ValueEntrySize);
+        var totalIndexBytes = checked(observations.Length * AtbtConstants.IndexEntrySize);
 
         var valueBuffer = ArrayPool<byte>.Shared.Rent(totalValueBytes);
         var indexBuffer = ArrayPool<byte>.Shared.Rent(totalIndexBytes);
@@ -234,7 +254,7 @@ public sealed class TimeSeriesWriter : IDisposable
                             vp += AtbtConstants.ValueEntrySize;
 
                             *(long*)ip = date.Ticks;
-                            *(int*)(ip + 8) = (int)((_currentObservationCount + i) * AtbtConstants.ValueEntrySize);
+                            *(int*)(ip + 8) = checked((int)((_currentObservationCount + i) * AtbtConstants.ValueEntrySize));
                             ip += AtbtConstants.IndexEntrySize;
                         }
                     }
@@ -251,7 +271,7 @@ public sealed class TimeSeriesWriter : IDisposable
 
             _currentObservationCount += observations.Length;
             _stream.Position = _header.IndexOffset;
-            _writer.Write((int)_currentObservationCount);
+            _writer.Write(checked((int)_currentObservationCount));
 
             WriteFooter();
 
@@ -265,11 +285,72 @@ public sealed class TimeSeriesWriter : IDisposable
     }
 
     /// <summary>
+    /// Batch append directly from blittable <see cref="ValueEntry"/> observations.
+    /// Blits values directly to disk without an intermediate value serialization buffer.
+    /// </summary>
+    /// <param name="observations">Observations to append.</param>
+    [SkipLocalsInit]
+    public void AppendBatch(ReadOnlySpan<ValueEntry> observations)
+    {
+        ThrowIfUnavailable();
+
+        if (observations.IsEmpty)
+        {
+            return;
+        }
+
+        EnsureCapacity(observations.Length);
+
+        var startValueOffset = checked(_header.ValuesOffset + (_currentObservationCount * AtbtConstants.ValueEntrySize));
+        var startIndexOffset = checked(_header.IndexOffset + 4 + (_currentObservationCount * AtbtConstants.IndexEntrySize));
+
+        var valueBytes = MemoryMarshal.AsBytes(observations);
+        var totalIndexBytes = checked(observations.Length * AtbtConstants.IndexEntrySize);
+        var indexBuffer = ArrayPool<byte>.Shared.Rent(totalIndexBytes);
+
+        try
+        {
+            unsafe
+            {
+                fixed (byte* iPtr = indexBuffer)
+                {
+                    var ip = iPtr;
+                    for (var i = 0; i < observations.Length; i++)
+                    {
+                        *(long*)ip = observations[i].DateTicks;
+                        *(int*)(ip + 8) = checked((int)((_currentObservationCount + i) * AtbtConstants.ValueEntrySize));
+                        ip += AtbtConstants.IndexEntrySize;
+                    }
+                }
+            }
+
+            _stream.Position = startValueOffset;
+            _stream.Write(valueBytes);
+            _runningChecksum.Append(valueBytes);
+
+            _stream.Position = startIndexOffset;
+            _stream.Write(indexBuffer, 0, totalIndexBytes);
+
+            _currentObservationCount += observations.Length;
+            _stream.Position = _header.IndexOffset;
+            _writer.Write(checked((int)_currentObservationCount));
+
+            WriteFooter();
+            FlushAccordingToPolicy();
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(indexBuffer);
+        }
+    }
+
+    /// <summary>
     /// Batch append from enumerable.
     /// </summary>
     /// <param name="observations">Observations to append.</param>
     public void AppendBatch(IEnumerable<(DateTime Date, decimal Value)> observations)
     {
+        ThrowIfUnavailable();
         ArgumentNullException.ThrowIfNull(observations);
         var array = observations.ToArray();
         AppendBatch(array.AsSpan());
@@ -280,6 +361,8 @@ public sealed class TimeSeriesWriter : IDisposable
     /// </summary>
     public void Flush()
     {
+        ThrowIfUnavailable();
+
         if (_revisions.Count > 0)
         {
             WriteRevisionsSection();
@@ -298,14 +381,100 @@ public sealed class TimeSeriesWriter : IDisposable
 
         _disposed = true;
 
-        if (_revisions.Count > 0)
+        try
         {
-            WriteRevisionsSection();
+            if (_fault == null)
+            {
+                if (_revisions.Count > 0)
+                {
+                    WriteRevisionsSection();
+                }
+
+                FlushAccordingToPolicy(force: true);
+            }
+        }
+        finally
+        {
+            _writer?.Dispose();
+            _stream?.Dispose();
+        }
+    }
+
+    // Compaction transfers existing history verbatim. Public ingestion's
+    // duplicate-content filtering must not discard previously exposed entries.
+    internal void AddCompactedRevisionHistory(DateTime observationDate, ReadOnlySpan<RevisionEntry> revisions)
+    {
+        ThrowIfUnavailable();
+
+        if (!_revisions.TryGetValue(observationDate.Ticks, out var history))
+        {
+            history = [];
+            _revisions[observationDate.Ticks] = history;
         }
 
-        FlushAccordingToPolicy(force: true);
-        _writer?.Dispose();
-        _stream?.Dispose();
+        if (history.Count + revisions.Length > ushort.MaxValue)
+        {
+            throw new InvalidOperationException($"Cannot store more than {ushort.MaxValue} revisions for a single observation date.");
+        }
+
+        foreach (ref readonly var revision in revisions)
+        {
+            history.Add(revision);
+        }
+    }
+
+    private static unsafe void WriteFooter(
+        Stream stream,
+        in AtbtHeader header,
+        long observationCount,
+        ulong dataChecksum,
+        Span<byte> footerBuffer)
+    {
+        Span<byte> headerBytes = stackalloc byte[AtbtConstants.HeaderSize];
+        MemoryMarshal.Write(headerBytes, in header);
+        var headerChecksum = Crc32.HashToUInt32(headerBytes);
+
+        fixed (byte* ptr = footerBuffer)
+        {
+            *(long*)ptr = observationCount;
+            *(long*)(ptr + 8) = DateTime.UtcNow.Ticks;
+            *(ulong*)(ptr + 16) = dataChecksum;
+            *(uint*)(ptr + 24) = headerChecksum;
+            *(uint*)(ptr + 28) = AtbtConstants.MagicReversed;
+        }
+
+        stream.Position = header.FooterOffset;
+        stream.Write(footerBuffer[..AtbtConstants.FooterSize]);
+    }
+
+    private static void TryDeleteTempFile(string tempPath)
+    {
+        if (!File.Exists(tempPath))
+        {
+            return;
+        }
+
+        try
+        {
+#pragma warning disable SCS0018
+#pragma warning disable SEC0116
+            File.Delete(tempPath);
+#pragma warning restore SEC0116
+#pragma warning restore SCS0018
+        }
+        catch (IOException ex)
+        {
+            _ = ex;
+        }
+    }
+
+    private void ThrowIfUnavailable()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_fault != null)
+        {
+            throw new InvalidOperationException("The ATBT writer is faulted after a failed file growth operation.", _fault);
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -335,29 +504,19 @@ public sealed class TimeSeriesWriter : IDisposable
         _stream.Write(_indexBuffer, 0, AtbtConstants.IndexEntrySize);
     }
 
-    private unsafe void WriteFooter()
+    private void WriteFooter()
     {
-        fixed (byte* ptr = _footerBuffer)
-        {
-            *(long*)ptr = _currentObservationCount;
-            *(long*)(ptr + 8) = DateTime.UtcNow.Ticks;
-            *(ulong*)(ptr + 16) = _runningChecksum.GetCurrentHashAsUInt64();
-            *(uint*)(ptr + 24) = 0;
-            *(uint*)(ptr + 28) = AtbtConstants.MagicReversed;
-        }
-
-        _stream.Position = _header.FooterOffset;
-        _stream.Write(_footerBuffer, 0, AtbtConstants.FooterSize);
+        WriteFooter(_stream, _header, _currentObservationCount, _runningChecksum.GetCurrentHashAsUInt64(), _footerBuffer);
     }
 
     private void InitializeNewFile(int capacity)
     {
         _currentCapacity = capacity;
-        var metadataOffset = AtbtConstants.HeaderSize;
+        long metadataOffset = AtbtConstants.HeaderSize;
         var metadataLength = 0;
         var indexOffset = metadataOffset + metadataLength;
-        var valuesOffset = indexOffset + 4 + (capacity * AtbtConstants.IndexEntrySize);
-        var footerOffset = valuesOffset + (capacity * AtbtConstants.ValueEntrySize);
+        var valuesOffset = checked(indexOffset + 4 + ((long)capacity * AtbtConstants.IndexEntrySize));
+        var footerOffset = checked(valuesOffset + ((long)capacity * AtbtConstants.ValueEntrySize));
 
         _header = new AtbtHeader(
             flags: AtbtFeatures.HasIndex | AtbtFeatures.IsSorted | AtbtFeatures.IsAppendOnly,
@@ -367,32 +526,47 @@ public sealed class TimeSeriesWriter : IDisposable
             footerOffset: footerOffset,
             metadataLength: metadataLength);
 
-        var headerBytes = new byte[AtbtConstants.HeaderSize];
+        Span<byte> headerBytes = stackalloc byte[AtbtConstants.HeaderSize];
         MemoryMarshal.Write(headerBytes, in _header);
 
-        _stream.Write(headerBytes, 0, AtbtConstants.HeaderSize);
+        _stream.Write(headerBytes);
 
         _stream.Position = indexOffset;
         _writer.Write(0);
 
-        _stream.SetLength(footerOffset + AtbtConstants.FooterSize);
+        _stream.SetLength(checked(footerOffset + AtbtConstants.FooterSize));
 
+        _currentObservationCount = 0;
         WriteFooter();
 
         FlushAccordingToPolicy(force: true);
-        _currentObservationCount = 0;
     }
 
     private void LoadExistingHeader()
     {
-        var headerBuffer = new byte[AtbtConstants.HeaderSize];
-        var bytesRead = _stream.Read(headerBuffer, 0, AtbtConstants.HeaderSize);
+        var footer = ReadAndValidateExistingHeaderAndFooter();
+        _currentObservationCount = footer.ObservationCount;
 
-        if (bytesRead < AtbtConstants.HeaderSize)
+        var valuesEndOffset = ResolveValuesEndOffsetAndLoadRevisions();
+        _currentCapacity = checked((int)((valuesEndOffset - _header.ValuesOffset) / AtbtConstants.ValueEntrySize));
+        if (_currentObservationCount > _currentCapacity)
+        {
+            throw new InvalidDataException("ATBT observation count exceeds values capacity.");
+        }
+
+        SeedRunningChecksum();
+    }
+
+    private AtbtFooter ReadAndValidateExistingHeaderAndFooter()
+    {
+        if (_stream.Length < AtbtConstants.HeaderSize + AtbtConstants.FooterSize)
         {
             throw new InvalidDataException("ATBT file header is incomplete.");
         }
 
+        Span<byte> headerBuffer = stackalloc byte[AtbtConstants.HeaderSize];
+        _stream.Position = 0;
+        _stream.ReadExactly(headerBuffer);
         _header = MemoryMarshal.Read<AtbtHeader>(headerBuffer);
 
         if (!_header.IsValid())
@@ -400,166 +574,339 @@ public sealed class TimeSeriesWriter : IDisposable
             throw new InvalidDataException("Invalid ATBT file format.");
         }
 
-        _stream.Position = _header.FooterOffset;
-        var footerBuffer = new byte[AtbtConstants.FooterSize];
-        bytesRead = _stream.Read(footerBuffer, 0, AtbtConstants.FooterSize);
-
-        if (bytesRead < AtbtConstants.FooterSize)
+        if (_header.FooterOffset < AtbtConstants.HeaderSize
+            || _header.FooterOffset > _stream.Length - AtbtConstants.FooterSize)
         {
             throw new InvalidDataException("ATBT file footer is incomplete.");
         }
 
-        var footer = MemoryMarshal.Read<AtbtFooter>(footerBuffer);
-        _currentObservationCount = footer.ObservationCount;
+        if (_header.ValuesOffset < AtbtConstants.HeaderSize || _header.ValuesOffset > _header.FooterOffset)
+        {
+            throw new InvalidDataException("ATBT values offset is outside payload bounds.");
+        }
 
-        // Calculate current capacity from file layout
-        var valuesSize = _header.FooterOffset - _header.ValuesOffset;
-        _currentCapacity = (int)(valuesSize / AtbtConstants.ValueEntrySize);
+        _stream.Position = _header.FooterOffset;
+        Span<byte> footerBuffer = stackalloc byte[AtbtConstants.FooterSize];
+        _stream.ReadExactly(footerBuffer);
+
+        var footer = MemoryMarshal.Read<AtbtFooter>(footerBuffer);
+        if (!footer.IsValid())
+        {
+            throw new InvalidDataException("Invalid ATBT footer format.");
+        }
+
+        if (footer.ObservationCount < 0 || footer.ObservationCount > MaxCapacity)
+        {
+            throw new InvalidDataException("Invalid ATBT observation count.");
+        }
+
+        return footer;
+    }
+
+    private long ResolveValuesEndOffsetAndLoadRevisions()
+    {
+        if (!_header.Flags.HasFlag(AtbtFeatures.HasRevisions) || _header.RevisionsOffset <= 0)
+        {
+            return _header.FooterOffset;
+        }
+
+        if (_header.RevisionsOffset < _header.ValuesOffset
+            || _header.RevisionsOffset > _header.FooterOffset - sizeof(int))
+        {
+            throw new InvalidDataException("ATBT revisions offset is outside payload bounds.");
+        }
+
+        LoadExistingRevisions(_header.RevisionsOffset, _header.FooterOffset);
+        return _header.RevisionsOffset;
+    }
+
+    private void LoadExistingRevisions(long revisionsOffset, long footerOffset)
+    {
+        _stream.Position = revisionsOffset;
+        Span<byte> countBuffer = stackalloc byte[sizeof(int)];
+        _stream.ReadExactly(countBuffer);
+        var groupCount = MemoryMarshal.Read<int>(countBuffer);
+        if (groupCount < 0)
+        {
+            throw new InvalidDataException("Invalid ATBT revision group count.");
+        }
+
+        Span<byte> groupHeader = stackalloc byte[AtbtConstants.ValueEntryWithRevisionBaseSize];
+        for (var i = 0; i < groupCount; i++)
+        {
+            if (footerOffset - _stream.Position < AtbtConstants.ValueEntryWithRevisionBaseSize)
+            {
+                throw new InvalidDataException("ATBT revision group header exceeds payload bounds.");
+            }
+
+            _stream.ReadExactly(groupHeader);
+            var dateTicks = MemoryMarshal.Read<long>(groupHeader);
+            var revisionCount = MemoryMarshal.Read<ushort>(groupHeader.Slice(sizeof(long)));
+
+            var groupBytes = checked(revisionCount * AtbtConstants.RevisionEntrySize);
+            if (groupBytes > footerOffset - _stream.Position)
+            {
+                throw new InvalidDataException("ATBT revision group entries exceed payload bounds.");
+            }
+
+            var list = new List<RevisionEntry>(revisionCount);
+            if (groupBytes > 0)
+            {
+                var buffer = ArrayPool<byte>.Shared.Rent(groupBytes);
+                try
+                {
+                    var span = buffer.AsSpan(0, groupBytes);
+                    _stream.ReadExactly(span);
+                    var entries = MemoryMarshal.Cast<byte, RevisionEntry>(span);
+                    for (var j = 0; j < entries.Length; j++)
+                    {
+                        list.Add(entries[j]);
+                    }
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(buffer);
+                }
+            }
+
+            _revisions[dateTicks] = list;
+        }
+    }
+
+    private void SeedRunningChecksum()
+    {
+        _runningChecksum.Reset();
+        var remainingBytes = checked(_currentObservationCount * AtbtConstants.ValueEntrySize);
+        if (remainingBytes == 0)
+        {
+            return;
+        }
+
+        _stream.Position = _header.ValuesOffset;
+        var buffer = ArrayPool<byte>.Shared.Rent(AtbtConstants.DefaultBufferSize);
+        try
+        {
+            while (remainingBytes > 0)
+            {
+                var toRead = (int)Math.Min(remainingBytes, buffer.Length);
+                var slice = buffer.AsSpan(0, toRead);
+                _stream.ReadExactly(slice);
+                _runningChecksum.Append(slice);
+                remainingBytes -= toRead;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     private void EnsureCapacity(int additionalCount)
     {
-        var requiredCapacity = _currentObservationCount + additionalCount;
+        var requiredCapacity = checked(_currentObservationCount + additionalCount);
+        if (requiredCapacity > MaxCapacity)
+        {
+            throw new InvalidOperationException($"ATBT observation count cannot exceed {MaxCapacity}.");
+        }
+
         if (requiredCapacity <= _currentCapacity)
         {
             return;
         }
 
-        // Calculate new capacity (at least double, or enough for required)
-        var newCapacity = Math.Max(_currentCapacity * GrowthFactor, (int)requiredCapacity);
-        GrowFile(newCapacity);
+        var doubledCapacity = (long)_currentCapacity * GrowthFactor;
+        var targetCapacity = Math.Min(MaxCapacity, Math.Max(doubledCapacity, requiredCapacity));
+        GrowFile((int)targetCapacity);
     }
 
 #pragma warning disable MA0051 // Method is too long
     private void GrowFile(int newCapacity)
-    {
 #pragma warning restore MA0051
-        // Read existing data
-        var existingCount = (int)_currentObservationCount;
-        var existingValues = new (DateTime Date, decimal Value)[existingCount];
-
-        if (existingCount > 0)
-        {
-            var valueBytes = new byte[existingCount * AtbtConstants.ValueEntrySize];
-            _stream.Position = _header.ValuesOffset;
-            _ = _stream.Read(valueBytes, 0, valueBytes.Length);
-
-            unsafe
-            {
-                fixed (byte* ptr = valueBytes)
-                {
-                    var p = ptr;
-                    for (var i = 0; i < existingCount; i++)
-                    {
-                        var ticks = *(long*)p;
-                        var value = *(decimal*)(p + 8);
-                        existingValues[i] = (new DateTime(ticks, DateTimeKind.Utc), value);
-                        p += AtbtConstants.ValueEntrySize;
-                    }
-                }
-            }
-        }
-
-        // Reset checksum for rewriting
-        _runningChecksum.Reset();
-
-        // Calculate new layout
-        _currentCapacity = newCapacity;
-        var metadataOffset = AtbtConstants.HeaderSize;
+    {
+        var existingCount = checked((int)_currentObservationCount);
+        long metadataOffset = AtbtConstants.HeaderSize;
         var metadataLength = 0;
         var indexOffset = metadataOffset + metadataLength;
-        var valuesOffset = indexOffset + 4 + (newCapacity * AtbtConstants.IndexEntrySize);
-        var footerOffset = valuesOffset + (newCapacity * AtbtConstants.ValueEntrySize);
+        var valuesOffset = checked(indexOffset + 4 + ((long)newCapacity * AtbtConstants.IndexEntrySize));
+        var valuesEndOffset = checked(valuesOffset + ((long)newCapacity * AtbtConstants.ValueEntrySize));
 
-        _header = new AtbtHeader(
-            flags: AtbtFeatures.HasIndex | AtbtFeatures.IsSorted | AtbtFeatures.IsAppendOnly,
+        var revisionsSectionSize = CalculateRevisionsSectionSize();
+        var hasRevisions = _revisions.Count > 0;
+        var revisionsOffset = 0;
+        long footerOffset;
+        var flags = AtbtFeatures.HasIndex | AtbtFeatures.IsSorted | AtbtFeatures.IsAppendOnly;
+
+        if (hasRevisions)
+        {
+            if (valuesEndOffset > int.MaxValue)
+            {
+                throw new InvalidOperationException("ATBT revisions offset exceeds 32-bit signed integer range.");
+            }
+
+            revisionsOffset = (int)valuesEndOffset;
+            footerOffset = checked(valuesEndOffset + revisionsSectionSize);
+            flags |= AtbtFeatures.HasRevisions;
+        }
+        else
+        {
+            footerOffset = valuesEndOffset;
+        }
+
+        var newHeader = new AtbtHeader(
+            flags: flags,
             metadataOffset: metadataOffset,
             indexOffset: indexOffset,
             valuesOffset: valuesOffset,
             footerOffset: footerOffset,
-            metadataLength: metadataLength);
+            metadataLength: metadataLength,
+            indexEntrySize: AtbtConstants.IndexEntrySize,
+            valueEntrySize: AtbtConstants.ValueEntrySize,
+            revisionsOffset: revisionsOffset,
+            createdTimestamp: _header.CreatedTimestamp);
 
-        // Extend file
-        _stream.SetLength(footerOffset + AtbtConstants.FooterSize);
-
-        // Write new header
-        var headerBytes = new byte[AtbtConstants.HeaderSize];
-        MemoryMarshal.Write(headerBytes, in _header);
-        _stream.Position = 0;
-        _stream.Write(headerBytes, 0, AtbtConstants.HeaderSize);
-
-        // Write observation count
-        _stream.Position = indexOffset;
-        _writer.Write(existingCount);
-
-        // Rewrite values and index entries
-        _currentObservationCount = 0;
-        if (existingCount > 0)
-        {
-            AppendBatchInternal(existingValues.AsSpan());
-        }
-
-        FlushAccordingToPolicy(force: true);
-    }
-
-#pragma warning disable MA0051 // Method is too long
-    private void AppendBatchInternal(ReadOnlySpan<(DateTime Date, decimal Value)> observations)
-    {
-#pragma warning restore MA0051
-        if (observations.IsEmpty)
-        {
-            return;
-        }
-
-        var startValueOffset = _header.ValuesOffset + (_currentObservationCount * AtbtConstants.ValueEntrySize);
-        var startIndexOffset = _header.IndexOffset + 4 + (_currentObservationCount * AtbtConstants.IndexEntrySize);
-
-        var totalValueBytes = observations.Length * AtbtConstants.ValueEntrySize;
-        var totalIndexBytes = observations.Length * AtbtConstants.IndexEntrySize;
-
-        var valueBuffer = ArrayPool<byte>.Shared.Rent(totalValueBytes);
-        var indexBuffer = ArrayPool<byte>.Shared.Rent(totalIndexBytes);
+        var tempPath = $"{_filePath}.{Guid.NewGuid():N}.tmp";
+        var newChecksum = new Crc64();
+        var replacedOriginal = false;
 
         try
         {
-            unsafe
+            WriteGrownTempFile(tempPath, newHeader, existingCount, newChecksum);
+
+            _writer.Dispose();
+            _stream.Dispose();
+            replacedOriginal = true;
+
+            if (_enableFsync)
             {
+                DurableFilePublication.Replace(tempPath, _filePath);
+            }
+            else
+            {
+#pragma warning disable SCS0018
+                File.Move(tempPath, _filePath, overwrite: true);
+#pragma warning restore SCS0018
+            }
+
+#pragma warning disable IDISP003 // Dispose previous before re-assigning
+#pragma warning disable SCS0018 // Potential Path Traversal vulnerability was found where '{0}' in '{1}' may be tainted by user-controlled data from '{2}' in method '{3}'.
+            _stream = new FileStream(
+                _filePath,
+                FileMode.Open,
+                FileAccess.ReadWrite,
+                FileShare.Read,
+                4096,
+                GetFileOptions());
+#pragma warning restore SCS0018 // Potential Path Traversal vulnerability was found where '{0}' in '{1}' may be tainted by user-controlled data from '{2}' in method '{3}'.
+            _writer = new BinaryWriter(_stream);
+#pragma warning restore IDISP003 // Dispose previous before re-assigning
+
+            _header = newHeader;
+            _currentCapacity = newCapacity;
+            _runningChecksum = newChecksum;
+            _lastFlushTicks = Stopwatch.GetTimestamp();
+        }
+        catch (Exception ex)
+        {
+            if (replacedOriginal)
+            {
+                _fault = ex;
+            }
+
+            throw;
+        }
+        finally
+        {
+            TryDeleteTempFile(tempPath);
+        }
+    }
+
+    private void WriteGrownTempFile(string tempPath, in AtbtHeader newHeader, int existingCount, Crc64 newChecksum)
+    {
+#pragma warning disable SCS0018 // Potential Path Traversal vulnerability was found where '{0}' in '{1}' may be tainted by user-controlled data from '{2}' in method '{3}'.
+        // The temp file is unpublished until atomic replacement; buffer sequentially and fsync once at the end.
+        using var tempStream = new FileStream(
+            tempPath,
+            FileMode.CreateNew,
+            FileAccess.ReadWrite,
+            FileShare.None,
+            4096,
+            FileOptions.None);
+#pragma warning restore SCS0018 // Potential Path Traversal vulnerability was found where '{0}' in '{1}' may be tainted by user-controlled data from '{2}' in method '{3}'.
+        using var tempWriter = new BinaryWriter(tempStream);
+
+        tempStream.SetLength(checked(newHeader.FooterOffset + AtbtConstants.FooterSize));
+
+        Span<byte> headerBytes = stackalloc byte[AtbtConstants.HeaderSize];
+        MemoryMarshal.Write(headerBytes, in newHeader);
+        tempStream.Position = 0;
+        tempStream.Write(headerBytes);
+
+        tempStream.Position = newHeader.IndexOffset;
+        tempWriter.Write(existingCount);
+
+        if (existingCount > 0)
+        {
+            CopyExistingValuesAndIndex(tempStream, newHeader, existingCount, newChecksum);
+        }
+
+        if (_revisions.Count > 0)
+        {
+            WriteRevisionsPayload(tempStream, tempWriter, newHeader.RevisionsOffset);
+        }
+
+        Span<byte> footerBuffer = stackalloc byte[AtbtConstants.FooterSize];
+        WriteFooter(tempStream, in newHeader, existingCount, newChecksum.GetCurrentHashAsUInt64(), footerBuffer);
+        tempStream.Flush(flushToDisk: _enableFsync);
+    }
+
+    private unsafe void CopyExistingValuesAndIndex(
+        FileStream tempStream,
+        in AtbtHeader newHeader,
+        int existingCount,
+        Crc64 newChecksum)
+    {
+        var chunkValuesBytes = GrowthChunkObservations * AtbtConstants.ValueEntrySize;
+        var chunkIndexBytes = GrowthChunkObservations * AtbtConstants.IndexEntrySize;
+        var valueBuffer = ArrayPool<byte>.Shared.Rent(chunkValuesBytes);
+        var indexBuffer = ArrayPool<byte>.Shared.Rent(chunkIndexBytes);
+
+        try
+        {
+            var copied = 0;
+            while (copied < existingCount)
+            {
+                var batchCount = Math.Min(GrowthChunkObservations, existingCount - copied);
+                var batchValueBytes = batchCount * AtbtConstants.ValueEntrySize;
+                var batchIndexBytes = batchCount * AtbtConstants.IndexEntrySize;
+
+                _stream.Position = checked(_header.ValuesOffset + ((long)copied * AtbtConstants.ValueEntrySize));
+                _stream.ReadExactly(valueBuffer.AsSpan(0, batchValueBytes));
+
                 fixed (byte* vPtr = valueBuffer)
                 {
                     fixed (byte* iPtr = indexBuffer)
                     {
                         var vp = vPtr;
                         var ip = iPtr;
-
-                        for (var i = 0; i < observations.Length; i++)
+                        for (var i = 0; i < batchCount; i++)
                         {
-                            var (date, value) = observations[i];
-
-                            *(long*)vp = date.Ticks;
-                            *(decimal*)(vp + 8) = value;
+                            *(long*)ip = *(long*)vp;
+                            *(int*)(ip + 8) = checked((copied + i) * AtbtConstants.ValueEntrySize);
                             vp += AtbtConstants.ValueEntrySize;
-
-                            *(long*)ip = date.Ticks;
-                            *(int*)(ip + 8) = (int)((_currentObservationCount + i) * AtbtConstants.ValueEntrySize);
                             ip += AtbtConstants.IndexEntrySize;
                         }
                     }
                 }
+
+                tempStream.Position = checked(newHeader.ValuesOffset + ((long)copied * AtbtConstants.ValueEntrySize));
+                tempStream.Write(valueBuffer, 0, batchValueBytes);
+                newChecksum.Append(valueBuffer.AsSpan(0, batchValueBytes));
+
+                tempStream.Position = checked(newHeader.IndexOffset + 4 + ((long)copied * AtbtConstants.IndexEntrySize));
+                tempStream.Write(indexBuffer, 0, batchIndexBytes);
+
+                copied += batchCount;
             }
-
-            _stream.Position = startValueOffset;
-            _stream.Write(valueBuffer, 0, totalValueBytes);
-
-            _runningChecksum.Append(valueBuffer.AsSpan(0, totalValueBytes));
-
-            _stream.Position = startIndexOffset;
-            _stream.Write(indexBuffer, 0, totalIndexBytes);
-
-            _currentObservationCount += observations.Length;
-            _stream.Position = _header.IndexOffset;
-            _writer.Write((int)_currentObservationCount);
-
-            WriteFooter();
         }
         finally
         {
@@ -568,49 +915,90 @@ public sealed class TimeSeriesWriter : IDisposable
         }
     }
 
-#pragma warning disable MA0051 // Method is too long
+    private long CalculateRevisionsSectionSize()
+    {
+        if (_revisions.Count == 0)
+        {
+            return 0;
+        }
+
+        long revisionsSectionSize = sizeof(int);
+#pragma warning disable S3267 // Avoid LINQ Select allocation in serialization loop
+        foreach (var list in _revisions.Values)
+#pragma warning restore S3267
+        {
+            var count = list.Count;
+            if (count > ushort.MaxValue)
+            {
+                throw new InvalidOperationException($"Cannot store more than {ushort.MaxValue} revisions for a single observation date.");
+            }
+
+            revisionsSectionSize = checked(
+                revisionsSectionSize
+                + AtbtConstants.ValueEntryWithRevisionBaseSize
+                + ((long)count * AtbtConstants.RevisionEntrySize));
+        }
+
+        return revisionsSectionSize;
+    }
+
+    private void WriteRevisionsPayload(Stream targetStream, BinaryWriter targetWriter, long revisionsOffset)
+    {
+        var count = _revisions.Count;
+        targetStream.Position = revisionsOffset;
+        targetWriter.Write(count);
+
+        var keys = ArrayPool<long>.Shared.Rent(count);
+        try
+        {
+            var idx = 0;
+            foreach (var key in _revisions.Keys)
+            {
+                keys[idx++] = key;
+            }
+
+            Array.Sort(keys, 0, count);
+
+            for (var i = 0; i < count; i++)
+            {
+                var dateTicks = keys[i];
+                var list = _revisions[dateTicks];
+                targetWriter.Write(dateTicks);
+                targetWriter.Write(checked((ushort)list.Count));
+                var entryBytes = MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(list));
+                targetStream.Write(entryBytes);
+            }
+        }
+        finally
+        {
+            ArrayPool<long>.Shared.Return(keys);
+        }
+    }
+
     private void WriteRevisionsSection()
     {
-#pragma warning restore MA0051
         if (_revisions.Count == 0)
         {
             return;
         }
 
-        // Calculate revisions section size:
-        // - RevisionGroupCount (4 bytes)
-        // - For each group: DateTicks (8 bytes) + RevisionCount (2 bytes) + RevisionEntry[] (43 bytes each)
-        var revisionsSectionSize = 4; // group count
-        foreach (var kvp in _revisions)
+        var revisionsSectionSize = CalculateRevisionsSectionSize();
+        var revisionsOffsetLong = checked(_header.ValuesOffset + ((long)_currentCapacity * AtbtConstants.ValueEntrySize));
+        if (revisionsOffsetLong > int.MaxValue)
         {
-            revisionsSectionSize += 8 + 2 + (kvp.Value.Count * AtbtConstants.RevisionEntrySize);
+            throw new InvalidOperationException("ATBT revisions offset exceeds 32-bit signed integer range.");
         }
 
-        // Calculate new file layout with revisions section between Values and Footer
-        var revisionsOffset = (int)(_header.ValuesOffset + (_currentCapacity * AtbtConstants.ValueEntrySize));
-        var newFooterOffset = revisionsOffset + revisionsSectionSize;
+        var revisionsOffset = (int)revisionsOffsetLong;
+        var newFooterOffset = checked(revisionsOffsetLong + revisionsSectionSize);
 
         // Extend file to accommodate revisions section
-        _stream.SetLength(newFooterOffset + AtbtConstants.FooterSize);
+        _stream.SetLength(checked(newFooterOffset + AtbtConstants.FooterSize));
 
         // Write revisions section
-        _stream.Position = revisionsOffset;
-        _writer.Write(_revisions.Count); // number of revision groups
+        WriteRevisionsPayload(_stream, _writer, revisionsOffsetLong);
 
-        foreach (var kvp in _revisions.OrderBy(x => x.Key))
-        {
-            _writer.Write(kvp.Key); // DateTicks
-            _writer.Write((ushort)kvp.Value.Count); // RevisionCount
-
-            foreach (var revision in kvp.Value)
-            {
-                var revisionBytes = new byte[AtbtConstants.RevisionEntrySize];
-                MemoryMarshal.Write(revisionBytes, in revision);
-                _stream.Write(revisionBytes, 0, AtbtConstants.RevisionEntrySize);
-            }
-        }
-
-        // Update header with revisions offset and new footer offset
+        // Update header with revisions offset and new footer offset, preserving CreatedTimestamp
         var flags = _header.Flags | AtbtFeatures.HasRevisions;
         _header = new AtbtHeader(
             flags: flags,
@@ -621,13 +1009,14 @@ public sealed class TimeSeriesWriter : IDisposable
             metadataLength: _header.MetadataLength,
             indexEntrySize: _header.IndexEntrySize,
             valueEntrySize: _header.ValueEntrySize,
-            revisionsOffset: revisionsOffset);
+            revisionsOffset: revisionsOffset,
+            createdTimestamp: _header.CreatedTimestamp);
 
         // Write updated header
-        var headerBytes = new byte[AtbtConstants.HeaderSize];
+        Span<byte> headerBytes = stackalloc byte[AtbtConstants.HeaderSize];
         MemoryMarshal.Write(headerBytes, in _header);
         _stream.Position = 0;
-        _stream.Write(headerBytes, 0, AtbtConstants.HeaderSize);
+        _stream.Write(headerBytes);
 
         // Write footer at new position
         WriteFooter();
@@ -655,22 +1044,19 @@ public sealed class TimeSeriesWriter : IDisposable
         if (force || _flushPolicy == FlushPolicy.EveryWrite)
         {
             _stream.Flush(flushToDisk: _enableFsync);
-            _lastFlushTicks = DateTime.UtcNow.Ticks;
+            _lastFlushTicks = Stopwatch.GetTimestamp();
             return;
         }
 
         if (_flushPolicy == FlushPolicy.Batch)
         {
-            if (_flushInterval <= TimeSpan.Zero)
-            {
-                return;
-            }
-
-            var nowTicks = DateTime.UtcNow.Ticks;
-            if (_lastFlushTicks == 0 || new TimeSpan(nowTicks - _lastFlushTicks) >= _flushInterval)
+            var nowTimestamp = Stopwatch.GetTimestamp();
+            if (_flushInterval <= TimeSpan.Zero
+                || _lastFlushTicks == 0
+                || Stopwatch.GetElapsedTime(_lastFlushTicks, nowTimestamp) >= _flushInterval)
             {
                 _stream.Flush(flushToDisk: _enableFsync);
-                _lastFlushTicks = nowTicks;
+                _lastFlushTicks = nowTimestamp;
             }
         }
     }

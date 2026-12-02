@@ -13,44 +13,47 @@ namespace AdaskoTheBeAsT.TimeSeries.Serialization;
 /// </summary>
 public sealed class LockFreeMemTable : IDisposable
 {
-    private ImmutableSortedDictionary<int, (DateTime Date, decimal Value)> _values =
-        ImmutableSortedDictionary<int, (DateTime Date, decimal Value)>.Empty;
+    private const long ValueEntryMemoryBytes = 4 + 8 + 16;
+    private const long RevisionBucketMemoryBytes = 4 + 32;
 
-    private ImmutableSortedDictionary<int, ImmutableList<RevisionEntry>> _revisions =
-        ImmutableSortedDictionary<int, ImmutableList<RevisionEntry>>.Empty;
-
-    private ImmutableHashSet<int> _deletedIndices = ImmutableHashSet<int>.Empty;
-
-    private long _memoryUsage;
-    private long _maxSequenceNumber;
-    private int _entryCount;
+    private State _state = State.Empty;
     private bool _disposed;
 
     /// <summary>
     /// Gets the approximate memory usage in bytes.
     /// </summary>
-    public long MemoryUsage => Interlocked.Read(ref _memoryUsage);
+    public long MemoryUsage => Volatile.Read(ref _state).MemoryUsage;
 
     /// <summary>
     /// Gets the maximum sequence number in this MemTable.
     /// </summary>
-    public long MaxSequenceNumber => Interlocked.Read(ref _maxSequenceNumber);
+    public long MaxSequenceNumber => Volatile.Read(ref _state).MaxSequenceNumber;
 
     /// <summary>
     /// Gets the number of entries.
     /// </summary>
-    public int EntryCount => Volatile.Read(ref _entryCount);
+    public int EntryCount => Volatile.Read(ref _state).EntryCount;
 
     /// <summary>
     /// Gets whether the MemTable should be flushed based on size.
     /// </summary>
-    public bool ShouldFlush(long thresholdBytes, int maxEntries) =>
-        Volatile.Read(ref _memoryUsage) >= thresholdBytes ||
-        Volatile.Read(ref _entryCount) >= maxEntries;
+    /// <param name="thresholdBytes">Memory threshold in bytes.</param>
+    /// <param name="maxEntries">Maximum number of entries.</param>
+    public bool ShouldFlush(long thresholdBytes, int maxEntries)
+    {
+        var state = Volatile.Read(ref _state);
+        return state.MemoryUsage >= thresholdBytes
+            || state.EntryCount >= maxEntries
+            || state.DeletedIndices.Count >= maxEntries;
+    }
 
     /// <summary>
     /// Adds or updates a value using lock-free CAS.
     /// </summary>
+    /// <param name="observationIndex">Position of the observation.</param>
+    /// <param name="date">Observation date.</param>
+    /// <param name="value">Observation value.</param>
+    /// <param name="sequenceNumber">Sequence number of the WAL operation.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AddValue(int observationIndex, DateTime date, decimal value, long sequenceNumber)
     {
@@ -58,22 +61,24 @@ public sealed class LockFreeMemTable : IDisposable
 
         while (true)
         {
-            var current = Volatile.Read(ref _values);
-            var isNew = !current.ContainsKey(observationIndex);
-            var updated = current.SetItem(observationIndex, (date, value));
+            var current = Volatile.Read(ref _state);
+            var isNew = !current.Values.ContainsKey(observationIndex);
+            var updatedValues = current.Values.SetItem(observationIndex, (date, value));
+            var updatedDeleted = current.DeletedIndices.Remove(observationIndex);
+            var updatedMemory = isNew ? current.MemoryUsage + ValueEntryMemoryBytes : current.MemoryUsage;
+            var updatedCount = isNew ? current.EntryCount + 1 : current.EntryCount;
+            var updatedMaxSeq = Math.Max(current.MaxSequenceNumber, sequenceNumber);
 
-            if (ReferenceEquals(
-                Interlocked.CompareExchange(ref _values, updated, current),
-                current))
+            var next = new State(
+                updatedValues,
+                current.Revisions,
+                updatedDeleted,
+                updatedMemory,
+                updatedCount,
+                updatedMaxSeq);
+
+            if (ReferenceEquals(Interlocked.CompareExchange(ref _state, next, current), current))
             {
-                if (isNew)
-                {
-                    Interlocked.Add(ref _memoryUsage, 4 + 8 + 16);
-                    Interlocked.Increment(ref _entryCount);
-                }
-
-                RemoveFromDeletedCAS(observationIndex);
-                UpdateMaxSequenceNumber(sequenceNumber);
                 return;
             }
 
@@ -84,39 +89,40 @@ public sealed class LockFreeMemTable : IDisposable
     /// <summary>
     /// Adds a revision entry using lock-free CAS.
     /// </summary>
+    /// <param name="observationIndex">Position of the observation.</param>
+    /// <param name="revision">Revision to add.</param>
+    /// <param name="sequenceNumber">Sequence number of the WAL operation.</param>
     public void AddRevision(int observationIndex, in RevisionEntry revision, long sequenceNumber)
     {
         SpinWait spin = default;
 
         while (true)
         {
-            var current = Volatile.Read(ref _revisions);
-            ImmutableSortedDictionary<int, ImmutableList<RevisionEntry>> updated;
-            bool isNewKey;
+            var current = Volatile.Read(ref _state);
+            ImmutableSortedDictionary<int, ImmutableList<RevisionEntry>> updatedRevisions;
+            long memoryDelta;
 
-            if (current.TryGetValue(observationIndex, out var existingList))
+            if (current.Revisions.TryGetValue(observationIndex, out var existingList))
             {
-                updated = current.SetItem(observationIndex, existingList.Add(revision));
-                isNewKey = false;
+                updatedRevisions = current.Revisions.SetItem(observationIndex, existingList.Add(revision));
+                memoryDelta = AtbtConstants.RevisionEntrySize;
             }
             else
             {
-                updated = current.SetItem(observationIndex, [revision]);
-                isNewKey = true;
+                updatedRevisions = current.Revisions.SetItem(observationIndex, [revision]);
+                memoryDelta = RevisionBucketMemoryBytes + AtbtConstants.RevisionEntrySize;
             }
 
-            if (ReferenceEquals(
-                Interlocked.CompareExchange(ref _revisions, updated, current),
-                current))
-            {
-                if (isNewKey)
-                {
-                    Interlocked.Add(ref _memoryUsage, 4 + 32);
-                }
+            var next = new State(
+                current.Values,
+                updatedRevisions,
+                current.DeletedIndices,
+                current.MemoryUsage + memoryDelta,
+                current.EntryCount + 1,
+                Math.Max(current.MaxSequenceNumber, sequenceNumber));
 
-                Interlocked.Add(ref _memoryUsage, AtbtConstants.RevisionEntrySize);
-                Interlocked.Increment(ref _entryCount);
-                UpdateMaxSequenceNumber(sequenceNumber);
+            if (ReferenceEquals(Interlocked.CompareExchange(ref _state, next, current), current))
+            {
                 return;
             }
 
@@ -127,65 +133,68 @@ public sealed class LockFreeMemTable : IDisposable
     /// <summary>
     /// Marks an observation as deleted using lock-free CAS.
     /// </summary>
+    /// <param name="observationIndex">Position of the observation.</param>
+    /// <param name="sequenceNumber">Sequence number of the WAL operation.</param>
     public void MarkDeleted(int observationIndex, long sequenceNumber)
     {
         SpinWait spin = default;
 
-        // Add to deleted set
         while (true)
         {
-            var current = Volatile.Read(ref _deletedIndices);
-            var updated = current.Add(observationIndex);
+            var current = Volatile.Read(ref _state);
+            var updatedDeleted = current.DeletedIndices.Add(observationIndex);
+            var updatedValues = current.Values;
+            var updatedRevisions = current.Revisions;
+            var updatedMemory = current.MemoryUsage;
+            var updatedCount = current.EntryCount;
 
-            if (ReferenceEquals(
-                Interlocked.CompareExchange(ref _deletedIndices, updated, current),
-                current))
+            if (updatedValues.ContainsKey(observationIndex))
             {
-                break;
+                updatedValues = updatedValues.Remove(observationIndex);
+                updatedMemory -= ValueEntryMemoryBytes;
+                updatedCount--;
+            }
+
+            if (updatedRevisions.TryGetValue(observationIndex, out var removedRevisions))
+            {
+                updatedRevisions = updatedRevisions.Remove(observationIndex);
+                updatedMemory -= RevisionBucketMemoryBytes + ((long)removedRevisions.Count * AtbtConstants.RevisionEntrySize);
+                updatedCount -= removedRevisions.Count;
+            }
+
+            var next = new State(
+                updatedValues,
+                updatedRevisions,
+                updatedDeleted,
+                updatedMemory,
+                updatedCount,
+                Math.Max(current.MaxSequenceNumber, sequenceNumber));
+
+            if (ReferenceEquals(Interlocked.CompareExchange(ref _state, next, current), current))
+            {
+                return;
             }
 
             spin.SpinOnce();
         }
-
-        // Remove from values
-        spin = default;
-        while (true)
-        {
-            var current = Volatile.Read(ref _values);
-            if (!current.ContainsKey(observationIndex))
-            {
-                break;
-            }
-
-            var updated = current.Remove(observationIndex);
-            if (ReferenceEquals(
-                Interlocked.CompareExchange(ref _values, updated, current),
-                current))
-            {
-                break;
-            }
-
-            spin.SpinOnce();
-        }
-
-        UpdateMaxSequenceNumber(sequenceNumber);
     }
 
     /// <summary>
     /// Lock-free read - just grab current snapshot.
     /// </summary>
+    /// <param name="observationIndex">Position of the observation.</param>
+    /// <param name="value">Latest value, if found.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetLatestValue(int observationIndex, out decimal value)
     {
-        var deleted = Volatile.Read(ref _deletedIndices);
-        if (deleted.Contains(observationIndex))
+        var state = Volatile.Read(ref _state);
+        if (state.DeletedIndices.Contains(observationIndex))
         {
             value = default;
             return false;
         }
 
-        var values = Volatile.Read(ref _values);
-        if (values.TryGetValue(observationIndex, out var entry))
+        if (state.Values.TryGetValue(observationIndex, out var entry))
         {
             value = entry.Value;
             return true;
@@ -198,19 +207,21 @@ public sealed class LockFreeMemTable : IDisposable
     /// <summary>
     /// Lock-free read with date.
     /// </summary>
+    /// <param name="observationIndex">Position of the observation.</param>
+    /// <param name="date">Observation date, if found.</param>
+    /// <param name="value">Latest value, if found.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetLatestValueWithDate(int observationIndex, out DateTime date, out decimal value)
     {
-        var deleted = Volatile.Read(ref _deletedIndices);
-        if (deleted.Contains(observationIndex))
+        var state = Volatile.Read(ref _state);
+        if (state.DeletedIndices.Contains(observationIndex))
         {
             date = default;
             value = default;
             return false;
         }
 
-        var values = Volatile.Read(ref _values);
-        if (values.TryGetValue(observationIndex, out var entry))
+        if (state.Values.TryGetValue(observationIndex, out var entry))
         {
             date = entry.Date;
             value = entry.Value;
@@ -225,10 +236,11 @@ public sealed class LockFreeMemTable : IDisposable
     /// <summary>
     /// Gets all revisions for an observation (newest first).
     /// </summary>
+    /// <param name="observationIndex">Position of the observation.</param>
     public IReadOnlyList<RevisionEntry> GetRevisions(int observationIndex)
     {
-        var revisions = Volatile.Read(ref _revisions);
-        if (revisions.TryGetValue(observationIndex, out var list))
+        var state = Volatile.Read(ref _state);
+        if (state.Revisions.TryGetValue(observationIndex, out var list))
         {
             return list.OrderByDescending(r => r.RevisionDateTicks).ToList();
         }
@@ -239,9 +251,10 @@ public sealed class LockFreeMemTable : IDisposable
     /// <summary>
     /// Checks if an observation is marked as deleted.
     /// </summary>
+    /// <param name="observationIndex">Position of the observation.</param>
     public bool IsDeleted(int observationIndex)
     {
-        return Volatile.Read(ref _deletedIndices).Contains(observationIndex);
+        return Volatile.Read(ref _state).DeletedIndices.Contains(observationIndex);
     }
 
     /// <summary>
@@ -249,7 +262,7 @@ public sealed class LockFreeMemTable : IDisposable
     /// </summary>
     public IReadOnlyList<int> GetValueIndices()
     {
-        return [.. Volatile.Read(ref _values).Keys];
+        return [.. Volatile.Read(ref _state).Values.Keys];
     }
 
     /// <summary>
@@ -257,7 +270,7 @@ public sealed class LockFreeMemTable : IDisposable
     /// </summary>
     public IReadOnlyList<int> GetRevisionIndices()
     {
-        return [.. Volatile.Read(ref _revisions).Keys];
+        return [.. Volatile.Read(ref _state).Revisions.Keys];
     }
 
     /// <summary>
@@ -265,7 +278,7 @@ public sealed class LockFreeMemTable : IDisposable
     /// </summary>
     public IReadOnlyList<int> GetDeletedIndices()
     {
-        return [.. Volatile.Read(ref _deletedIndices).OrderBy(x => x)];
+        return [.. Volatile.Read(ref _state).DeletedIndices.OrderBy(x => x)];
     }
 
     /// <summary>
@@ -273,17 +286,15 @@ public sealed class LockFreeMemTable : IDisposable
     /// </summary>
     public MemTableSnapshot CreateSnapshot()
     {
-        var values = Volatile.Read(ref _values);
-        var revisions = Volatile.Read(ref _revisions);
-        var deleted = Volatile.Read(ref _deletedIndices);
+        var state = Volatile.Read(ref _state);
 
         return new MemTableSnapshot(
-            values: values.ToDictionary(kv => kv.Key, kv => kv.Value),
-            revisions: revisions.ToDictionary(
+            values: state.Values.ToDictionary(kv => kv.Key, kv => kv.Value),
+            revisions: state.Revisions.ToDictionary(
                 kv => kv.Key,
                 kv => (IReadOnlyList<RevisionEntry>)kv.Value.ToList()),
-            deletedIndices: [.. deleted],
-            maxSequenceNumber: Interlocked.Read(ref _maxSequenceNumber));
+            deletedIndices: [.. state.DeletedIndices],
+            maxSequenceNumber: state.MaxSequenceNumber);
     }
 
     /// <summary>
@@ -291,15 +302,26 @@ public sealed class LockFreeMemTable : IDisposable
     /// </summary>
     public void Clear()
     {
-        Volatile.Write(
-            ref _values,
-            ImmutableSortedDictionary<int, (DateTime, decimal)>.Empty);
-        Volatile.Write(
-            ref _revisions,
-            ImmutableSortedDictionary<int, ImmutableList<RevisionEntry>>.Empty);
-        Volatile.Write(ref _deletedIndices, ImmutableHashSet<int>.Empty);
-        Interlocked.Exchange(ref _memoryUsage, 0);
-        Interlocked.Exchange(ref _entryCount, 0);
+        SpinWait spin = default;
+
+        while (true)
+        {
+            var current = Volatile.Read(ref _state);
+            var next = new State(
+                ImmutableSortedDictionary<int, (DateTime Date, decimal Value)>.Empty,
+                ImmutableSortedDictionary<int, ImmutableList<RevisionEntry>>.Empty,
+                ImmutableHashSet<int>.Empty,
+                memoryUsage: 0,
+                entryCount: 0,
+                maxSequenceNumber: current.MaxSequenceNumber);
+
+            if (ReferenceEquals(Interlocked.CompareExchange(ref _state, next, current), current))
+            {
+                return;
+            }
+
+            spin.SpinOnce();
+        }
     }
 
     /// <inheritdoc />
@@ -313,42 +335,42 @@ public sealed class LockFreeMemTable : IDisposable
         _disposed = true;
     }
 
-    private void RemoveFromDeletedCAS(int observationIndex)
+    private sealed class State
     {
-        SpinWait spin = default;
+        public static readonly State Empty = new(
+            ImmutableSortedDictionary<int, (DateTime Date, decimal Value)>.Empty,
+            ImmutableSortedDictionary<int, ImmutableList<RevisionEntry>>.Empty,
+            ImmutableHashSet<int>.Empty,
+            memoryUsage: 0,
+            entryCount: 0,
+            maxSequenceNumber: 0);
 
-        while (true)
+        public State(
+            ImmutableSortedDictionary<int, (DateTime Date, decimal Value)> values,
+            ImmutableSortedDictionary<int, ImmutableList<RevisionEntry>> revisions,
+            ImmutableHashSet<int> deletedIndices,
+            long memoryUsage,
+            int entryCount,
+            long maxSequenceNumber)
         {
-            var current = Volatile.Read(ref _deletedIndices);
-            if (!current.Contains(observationIndex))
-            {
-                return;
-            }
-
-            var updated = current.Remove(observationIndex);
-            if (ReferenceEquals(
-                Interlocked.CompareExchange(ref _deletedIndices, updated, current),
-                current))
-            {
-                return;
-            }
-
-            spin.SpinOnce();
+            Values = values;
+            Revisions = revisions;
+            DeletedIndices = deletedIndices;
+            MemoryUsage = memoryUsage;
+            EntryCount = entryCount;
+            MaxSequenceNumber = maxSequenceNumber;
         }
-    }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void UpdateMaxSequenceNumber(long sequenceNumber)
-    {
-        long current;
-        do
-        {
-            current = Interlocked.Read(ref _maxSequenceNumber);
-            if (sequenceNumber <= current)
-            {
-                return;
-            }
-        }
-        while (Interlocked.CompareExchange(ref _maxSequenceNumber, sequenceNumber, current) != current);
+        public ImmutableSortedDictionary<int, (DateTime Date, decimal Value)> Values { get; }
+
+        public ImmutableSortedDictionary<int, ImmutableList<RevisionEntry>> Revisions { get; }
+
+        public ImmutableHashSet<int> DeletedIndices { get; }
+
+        public long MemoryUsage { get; }
+
+        public int EntryCount { get; }
+
+        public long MaxSequenceNumber { get; }
     }
 }

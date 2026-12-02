@@ -1,8 +1,8 @@
 using System;
-using System.Buffers;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using AdaskoTheBeAsT.TimeSeries.Serialization.Search;
 
 namespace AdaskoTheBeAsT.TimeSeries.Serialization;
 
@@ -78,7 +78,8 @@ public sealed class TimeSeriesReader : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int GetLast(int count, Span<ValueEntry> destination)
     {
-        var totalCount = (int)_view.ObservationCount;
+        var values = _view.GetValuesSpan();
+        var totalCount = values.Length;
         if (count > totalCount)
         {
             count = totalCount;
@@ -95,7 +96,6 @@ public sealed class TimeSeriesReader : IDisposable
         }
 
         var startIndex = totalCount - count;
-        var values = _view.GetValuesSpan();
         values.Slice(startIndex, count).CopyTo(destination);
         return count;
     }
@@ -107,7 +107,8 @@ public sealed class TimeSeriesReader : IDisposable
     /// <returns>Array of value entries (caller should not retain reference).</returns>
     public ValueEntry[] GetLastPooled(int count)
     {
-        var totalCount = (int)_view.ObservationCount;
+        var values = _view.GetValuesSpan();
+        var totalCount = values.Length;
         if (count > totalCount)
         {
             count = totalCount;
@@ -118,10 +119,7 @@ public sealed class TimeSeriesReader : IDisposable
             return [];
         }
 
-        // Directly copy to result array - no need for intermediate pooled buffer
-        var result = new ValueEntry[count];
-        GetLast(count, result.AsSpan());
-        return result;
+        return values.Slice(totalCount - count, count).ToArray();
     }
 
     /// <summary>
@@ -134,7 +132,13 @@ public sealed class TimeSeriesReader : IDisposable
     {
         ArgumentNullException.ThrowIfNull(callback);
 
-        var totalCount = (int)_view.ObservationCount;
+        if (count <= 0)
+        {
+            return;
+        }
+
+        var values = _view.GetValuesSpan();
+        var totalCount = values.Length;
         if (count > totalCount)
         {
             count = totalCount;
@@ -143,7 +147,7 @@ public sealed class TimeSeriesReader : IDisposable
         var startIndex = totalCount - count;
         for (var i = startIndex; i < totalCount; i++)
         {
-            ref readonly var entry = ref _view.GetValueAt(i);
+            ref readonly var entry = ref values[i];
             callback(entry.Date, entry.Value);
         }
     }
@@ -202,6 +206,41 @@ public sealed class TimeSeriesReader : IDisposable
     }
 
     /// <summary>
+    /// Zero-copy span query over observations within [startDate, endDate].
+    /// </summary>
+    /// <param name="startDate">Start date (inclusive).</param>
+    /// <param name="endDate">End date (inclusive).</param>
+    /// <returns>A read-only span directly backed by the mapped ATBT values section.</returns>
+    [SkipLocalsInit]
+    public ReadOnlySpan<ValueEntry> GetRangeSpan(DateTime startDate, DateTime endDate)
+    {
+        var index = _view.GetIndexSpan();
+        var startTicks = startDate.Ticks;
+        var endTicks = endDate.Ticks;
+
+        if (index.IsEmpty || startTicks > endTicks)
+        {
+            return ReadOnlySpan<ValueEntry>.Empty;
+        }
+
+        var startIdx = SearchOperations.InterpolationBinarySearch(index, startTicks);
+        if (startIdx >= index.Length)
+        {
+            return ReadOnlySpan<ValueEntry>.Empty;
+        }
+
+        var endIdx = SearchOperations.ExponentialUpperBound(index, startIdx, endTicks);
+        var count = endIdx - startIdx + 1;
+        if (count <= 0)
+        {
+            return ReadOnlySpan<ValueEntry>.Empty;
+        }
+
+        var values = _view.GetValuesSpan();
+        return values.Slice(startIdx, count);
+    }
+
+    /// <summary>
     /// Binary search for date range - O(log n).
     /// </summary>
     /// <param name="startDate">Start date (inclusive).</param>
@@ -215,22 +254,21 @@ public sealed class TimeSeriesReader : IDisposable
         Span<ValueEntry> destination,
         out int written)
     {
-        var index = _view.GetIndexSpan();
-        var startTicks = startDate.Ticks;
-        var endTicks = endDate.Ticks;
-
-        var startIdx = BinarySearchLowerBound(index, startTicks);
-        var endIdx = BinarySearchUpperBound(index, endTicks);
-
-        written = Math.Min(endIdx - startIdx + 1, destination.Length);
-        if (written <= 0)
+        if (destination.IsEmpty)
         {
             written = 0;
             return;
         }
 
-        var values = _view.GetValuesSpan();
-        values.Slice(startIdx, written).CopyTo(destination);
+        var slice = GetRangeSpan(startDate, endDate);
+        if (slice.IsEmpty)
+        {
+            written = 0;
+            return;
+        }
+
+        written = Math.Min(slice.Length, destination.Length);
+        slice[..written].CopyTo(destination);
     }
 
     /// <summary>
@@ -242,23 +280,8 @@ public sealed class TimeSeriesReader : IDisposable
     [SkipLocalsInit]
     public ValueEntry[] GetRange(DateTime startDate, DateTime endDate)
     {
-        var index = _view.GetIndexSpan();
-        var startTicks = startDate.Ticks;
-        var endTicks = endDate.Ticks;
-
-        var startIdx = BinarySearchLowerBound(index, startTicks);
-        var endIdx = BinarySearchUpperBound(index, endTicks);
-
-        var count = endIdx - startIdx + 1;
-        if (count <= 0)
-        {
-            return [];
-        }
-
-        var result = new ValueEntry[count];
-        var values = _view.GetValuesSpan();
-        values.Slice(startIdx, count).CopyTo(result);
-        return result;
+        var slice = GetRangeSpan(startDate, endDate);
+        return slice.IsEmpty ? [] : slice.ToArray();
     }
 
     /// <summary>
@@ -269,7 +292,7 @@ public sealed class TimeSeriesReader : IDisposable
     public int FindIndex(DateTime date)
     {
         var index = _view.GetIndexSpan();
-        var idx = BinarySearchLowerBound(index, date.Ticks);
+        var idx = SearchOperations.InterpolationBinarySearch(index, date.Ticks);
         return idx < index.Length ? idx : -1;
     }
 
@@ -301,6 +324,11 @@ public sealed class TimeSeriesReader : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ValueEnumerator EnumerateLastValues(int count)
     {
+        if (count <= 0)
+        {
+            return new(ReadOnlySpan<ValueEntry>.Empty);
+        }
+
         var values = _view.GetValuesSpan();
         var totalCount = values.Length;
         if (count > totalCount)
@@ -341,48 +369,6 @@ public sealed class TimeSeriesReader : IDisposable
         {
             _view?.Dispose();
         }
-    }
-
-    [SkipLocalsInit]
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int BinarySearchLowerBound(ReadOnlySpan<IndexEntry> span, long ticks)
-    {
-        nint lo = 0, hi = span.Length;
-        while (lo < hi)
-        {
-            var mid = lo + ((hi - lo) >> 1);
-            if (span[(int)mid].DateTicks < ticks)
-            {
-                lo = mid + 1;
-            }
-            else
-            {
-                hi = mid;
-            }
-        }
-
-        return (int)lo;
-    }
-
-    [SkipLocalsInit]
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int BinarySearchUpperBound(ReadOnlySpan<IndexEntry> span, long ticks)
-    {
-        nint lo = 0, hi = span.Length - 1;
-        while (lo < hi)
-        {
-            var mid = lo + ((hi - lo + 1) >> 1);
-            if (span[(int)mid].DateTicks <= ticks)
-            {
-                lo = mid;
-            }
-            else
-            {
-                hi = mid - 1;
-            }
-        }
-
-        return (int)lo;
     }
 
     /// <summary>

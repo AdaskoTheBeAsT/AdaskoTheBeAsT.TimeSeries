@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using AwesomeAssertions;
 using Xunit;
@@ -13,7 +14,7 @@ public sealed class TimeSeriesStoreTests : IDisposable
 
     public TimeSeriesStoreTests()
     {
-        _testDirectory = Path.Combine(Path.GetTempPath(), "TimeSeriesStoreTests", Guid.NewGuid().ToString());
+        _testDirectory = Path.Combine(Path.GetTempPath(), nameof(TimeSeriesStoreTests), Guid.NewGuid().ToString());
         Directory.CreateDirectory(_testDirectory);
     }
 
@@ -26,9 +27,9 @@ public sealed class TimeSeriesStoreTests : IDisposable
                 Directory.Delete(_testDirectory, recursive: true);
             }
         }
-        catch
+        catch (Exception)
         {
-            // Ignore cleanup errors
+            Debug.WriteLine("Test directory cleanup failed.");
         }
     }
 
@@ -140,7 +141,7 @@ public sealed class TimeSeriesStoreTests : IDisposable
 
         // Assert
         latest.Should().NotBeNull();
-        latest!.Value.Value.Should().Be(300m);
+        latest.Value.Value.Should().Be(300m);
     }
 
     [Fact]
@@ -159,7 +160,7 @@ public sealed class TimeSeriesStoreTests : IDisposable
 
         // Assert
         first.Should().NotBeNull();
-        first!.Value.Value.Should().Be(10m);
+        first.Value.Value.Should().Be(10m);
     }
 
     [Fact]
@@ -330,7 +331,7 @@ public sealed class TimeSeriesStoreTests : IDisposable
 
         // Assert
         first.Should().NotBeNull();
-        first!.Value.Value.Should().Be(100m);
+        first.Value.Value.Should().Be(100m);
     }
 
     [Fact]

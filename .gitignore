@@ -377,3 +377,8 @@ coverage/**/*.*
 /docs/lockfree.md
 /docs/optimization_plan.md
 /docs/overlapped.md
+
+# Code coverage output
+coverage.xml
+coverage-report/
+coverage-intermediate/

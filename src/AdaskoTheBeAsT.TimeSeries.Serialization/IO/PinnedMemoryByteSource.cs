@@ -48,7 +48,7 @@ public sealed unsafe class PinnedMemoryByteSource : IAtbtByteSource
     /// <inheritdoc />
     public void ReleasePointer()
     {
-        if (_disposed || !_pointerAcquired)
+        if (!_pointerAcquired)
         {
             return;
         }
@@ -66,7 +66,7 @@ public sealed unsafe class PinnedMemoryByteSource : IAtbtByteSource
             return;
         }
 
-        _disposed = true;
         ReleasePointer();
+        _disposed = true;
     }
 }

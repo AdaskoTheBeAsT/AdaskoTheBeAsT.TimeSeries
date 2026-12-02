@@ -110,6 +110,32 @@ public readonly struct AtbtHeader
         CreatedTimestamp = DateTime.UtcNow.Ticks;
     }
 
+    internal AtbtHeader(
+        AtbtFeatures flags,
+        long metadataOffset,
+        long indexOffset,
+        long valuesOffset,
+        long footerOffset,
+        int metadataLength,
+        int indexEntrySize,
+        int valueEntrySize,
+        int revisionsOffset,
+        long createdTimestamp)
+    {
+        Magic = AtbtConstants.Magic;
+        FormatVersion = AtbtConstants.FormatVersion;
+        Flags = flags;
+        MetadataOffset = metadataOffset;
+        IndexOffset = indexOffset;
+        ValuesOffset = valuesOffset;
+        FooterOffset = footerOffset;
+        MetadataLength = metadataLength;
+        IndexEntrySize = indexEntrySize;
+        ValueEntrySize = valueEntrySize;
+        RevisionsOffset = revisionsOffset;
+        CreatedTimestamp = createdTimestamp;
+    }
+
     /// <summary>
     /// Validates the header magic number and version.
     /// </summary>

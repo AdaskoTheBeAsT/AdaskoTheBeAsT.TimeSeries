@@ -25,6 +25,7 @@ public class QuickBenchmarkConfig : ManualConfig
             .WithId("Quick"));
 
         AddDiagnoser(MemoryDiagnoser.Default);
+        AddColumnProvider(DefaultColumnProviders.Instance);
         AddColumn(RankColumn.Arabic);
         AddLogger(ConsoleLogger.Default);
         AddExporter(MarkdownExporter.GitHub);

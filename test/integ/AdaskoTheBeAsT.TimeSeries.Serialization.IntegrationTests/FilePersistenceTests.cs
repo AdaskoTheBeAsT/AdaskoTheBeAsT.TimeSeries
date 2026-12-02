@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using AdaskoTheBeAsT.TimeSeries.Serialization;
@@ -43,7 +44,7 @@ public sealed class FilePersistenceTests : IDisposable
 
         // Assert
         result.Should().NotBeNull();
-        result!.Value.Value.Should().Be(value);
+        result.Value.Value.Should().Be(value);
     }
 
     [Fact]
@@ -103,7 +104,7 @@ public sealed class FilePersistenceTests : IDisposable
         var readers = new List<TimeSeriesReader>();
         try
         {
-            for (int i = 0; i < 5; i++)
+            for (var i = 0; i < 5; i++)
             {
                 var source = new MemoryMappedByteSource(filePath);
                 var reader = new TimeSeriesReader(source);
@@ -117,7 +118,7 @@ public sealed class FilePersistenceTests : IDisposable
                 reader.ObservationCount.Should().Be(10000);
                 var latest = reader.GetLatest();
                 latest.Should().NotBeNull();
-                latest!.Value.Value.Should().Be(9999m);
+                latest.Value.Value.Should().Be(9999m);
             }
         }
         finally
@@ -200,9 +201,9 @@ public sealed class FilePersistenceTests : IDisposable
 #pragma warning restore SEC0116,SCS0018 // Potential Path Traversal vulnerability was found where '{0}' in '{1}' may be tainted by user-controlled data from '{2}' in method '{3}'.
                 }
             }
-            catch
+            catch (Exception)
             {
-                // Ignore cleanup errors
+                Debug.WriteLine("Integration test file cleanup failed.");
             }
         }
 
@@ -215,9 +216,9 @@ public sealed class FilePersistenceTests : IDisposable
 #pragma warning restore SCS0018 // Potential Path Traversal vulnerability was found where '{0}' in '{1}' may be tainted by user-controlled data from '{2}' in method '{3}'.
             }
         }
-        catch
+        catch (Exception)
         {
-            // Ignore cleanup errors
+            Debug.WriteLine("Integration test directory cleanup failed.");
         }
     }
 

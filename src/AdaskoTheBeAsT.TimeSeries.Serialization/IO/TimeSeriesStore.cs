@@ -1,7 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Linq;
 
 namespace AdaskoTheBeAsT.TimeSeries.Serialization;
 
@@ -11,9 +9,7 @@ namespace AdaskoTheBeAsT.TimeSeries.Serialization;
 /// </summary>
 public sealed class TimeSeriesStore : IDisposable
 {
-    private readonly string _basePath;
     private readonly CompactionService _compactionService;
-    private bool _disposed;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="TimeSeriesStore"/> class.
@@ -24,7 +20,6 @@ public sealed class TimeSeriesStore : IDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(basePath);
 
-        _basePath = basePath;
         _compactionService = new CompactionService(basePath, options ?? TimeSeriesOptions.Default);
     }
 
@@ -35,11 +30,15 @@ public sealed class TimeSeriesStore : IDisposable
     {
         get
         {
-            var fileCount = GetOptimizedFileCount();
-            var memTableCount = GetActiveMemTableValueIndices().Count;
+            lock (_compactionService.SyncRoot)
+            {
+                _compactionService.ThrowIfUnavailable();
+                var fileCount = GetOptimizedFileCount();
+                var memTableCount = _compactionService.ActiveMemTable.ValueCount;
 
-            // This is approximate - some MemTable entries may already exist in file
-            return Math.Max(fileCount, memTableCount);
+                // This is approximate - some MemTable entries may already exist in file
+                return Math.Max(fileCount, memTableCount);
+            }
         }
     }
 
@@ -47,6 +46,18 @@ public sealed class TimeSeriesStore : IDisposable
     /// Gets the current WAL sequence number.
     /// </summary>
     public long CurrentSequenceNumber => _compactionService.CurrentSequenceNumber;
+
+    internal Action<CompactionStage>? CompactionObserver
+    {
+        get => _compactionService.CompactionObserver;
+        set => _compactionService.CompactionObserver = value;
+    }
+
+    internal Action<WalWriteStage>? WalWriteObserver
+    {
+        get => _compactionService.WalWriteObserver;
+        set => _compactionService.WalWriteObserver = value;
+    }
 
     /// <summary>
     /// Appends a single observation.
@@ -56,8 +67,12 @@ public sealed class TimeSeriesStore : IDisposable
     /// <returns>WAL sequence number.</returns>
     public long Append(DateTime date, decimal value)
     {
-        var index = GetNextIndex();
-        return _compactionService.AddValue(index, date, value);
+        lock (_compactionService.SyncRoot)
+        {
+            _compactionService.ThrowIfUnavailable();
+            var index = GetNextIndex();
+            return _compactionService.AddValue(index, date, value);
+        }
     }
 
     /// <summary>
@@ -67,16 +82,17 @@ public sealed class TimeSeriesStore : IDisposable
     /// <returns>Last WAL sequence number.</returns>
     public long AppendBatch(ReadOnlySpan<(DateTime Date, decimal Value)> observations)
     {
-        var startIndex = GetNextIndex();
-        long lastSeqNum = 0;
-
-        for (var i = 0; i < observations.Length; i++)
+        lock (_compactionService.SyncRoot)
         {
-            var (date, value) = observations[i];
-            lastSeqNum = _compactionService.AddValue(startIndex + i, date, value);
-        }
+            _compactionService.ThrowIfUnavailable();
+            if (observations.IsEmpty)
+            {
+                return 0;
+            }
 
-        return lastSeqNum;
+            var startIndex = GetNextIndex();
+            return _compactionService.AddValuesBatch(startIndex, observations);
+        }
     }
 
     /// <summary>
@@ -96,31 +112,22 @@ public sealed class TimeSeriesStore : IDisposable
     /// <returns>First observation or null if empty.</returns>
     public (DateTime Date, decimal Value)? GetFirst()
     {
-        var optimizedPath = _basePath + ".atbt";
-        if (File.Exists(optimizedPath))
+        lock (_compactionService.SyncRoot)
         {
-            try
+            _compactionService.ThrowIfUnavailable();
+            var reader = _compactionService.PersistedReader;
+            if (reader != null && reader.ObservationCount > 0)
             {
-                using var reader = CreateReader(optimizedPath);
-                if (reader.ObservationCount > 0)
-                {
-                    return reader.GetFirst();
-                }
+                return reader.GetFirst();
             }
-            catch (IOException)
+
+            if (_compactionService.ActiveMemTable.TryGetMinValue(out _, out var date, out var value))
             {
-                // File may have been swapped during read, fall through to MemTable
+                return (date, value);
             }
-        }
 
-        // Check MemTable
-        var indices = GetActiveMemTableValueIndices();
-        if (indices.Count > 0 && _compactionService.TryGetLatestValueWithDate(indices[0], out var date, out var value))
-        {
-            return (date, value);
+            return null;
         }
-
-        return null;
     }
 
     /// <summary>
@@ -129,36 +136,41 @@ public sealed class TimeSeriesStore : IDisposable
     /// <returns>Latest observation or null if empty.</returns>
     public (DateTime Date, decimal Value)? GetLatest()
     {
-        // Check MemTable first (most recent)
-        var indices = GetActiveMemTableValueIndices();
-        if (indices.Count > 0)
+        lock (_compactionService.SyncRoot)
         {
-            var lastIndex = indices[^1];
-            if (_compactionService.TryGetLatestValueWithDate(lastIndex, out var date, out var value))
-            {
-                return (date, value);
-            }
-        }
+            _compactionService.ThrowIfUnavailable();
 
-        // Fall back to optimized file
-        var optimizedPath = _basePath + ".atbt";
-        if (File.Exists(optimizedPath))
-        {
-            try
+            var memTable = _compactionService.ActiveMemTable;
+            var hasMemValue = memTable.TryGetMaxValue(out var maxMemIndex, out var memDate, out var memValue);
+
+            var reader = _compactionService.PersistedReader;
+            var maxPersistedIndex = reader != null ? (int)reader.ObservationCount - 1 : -1;
+
+            if (hasMemValue && maxMemIndex >= maxPersistedIndex)
             {
-                using var reader = CreateReader(optimizedPath);
-                if (reader.ObservationCount > 0)
+                return (memDate, memValue);
+            }
+
+            for (var idx = maxPersistedIndex; idx >= 0; idx--)
+            {
+                if (hasMemValue && idx <= maxMemIndex)
                 {
-                    return reader.GetLatest();
+                    return (memDate, memValue);
+                }
+
+                if (!memTable.IsDeleted(idx))
+                {
+                    return reader!.GetAt(idx);
                 }
             }
-            catch (IOException)
-            {
-                // File may have been swapped during read
-            }
-        }
 
-        return null;
+            if (hasMemValue)
+            {
+                return (memDate, memValue);
+            }
+
+            return null;
+        }
     }
 
     /// <summary>
@@ -169,39 +181,19 @@ public sealed class TimeSeriesStore : IDisposable
     /// <returns>Array of observations.</returns>
     public (DateTime Date, decimal Value)[] GetRange(DateTime startDate, DateTime endDate)
     {
-        var results = new List<(DateTime Date, decimal Value)>();
-
-        // Get from optimized file
-        var optimizedPath = _basePath + ".atbt";
-        if (File.Exists(optimizedPath))
+        lock (_compactionService.SyncRoot)
         {
-            try
+            _compactionService.ThrowIfUnavailable();
+            var reader = _compactionService.PersistedReader;
+            var memTable = _compactionService.ActiveMemTable;
+            if (reader == null)
             {
-                using var reader = CreateReader(optimizedPath);
-                var fileResults = reader.GetRange(startDate, endDate);
-                results.AddRange(fileResults.Select(e => (e.Date, e.Value)));
+                return memTable.GetRangeStandalone(startDate, endDate);
             }
-            catch (IOException)
-            {
-                // File may have been swapped during read, continue with MemTable only
-            }
+
+            var persistedSlice = reader.GetRangeSpan(startDate, endDate);
+            return memTable.MergeRangeWithPersisted(startDate, endDate, persistedSlice);
         }
-
-        // Merge with MemTable (MemTable values override file values)
-        var memIndices = GetActiveMemTableValueIndices();
-
-        foreach (var index in memIndices)
-        {
-            if (_compactionService.TryGetLatestValueWithDate(index, out var date, out var value)
-                && date >= startDate && date <= endDate)
-            {
-                // Remove existing entry with same date if any
-                results.RemoveAll(r => r.Date == date);
-                results.Add((date, value));
-            }
-        }
-
-        return [.. results.OrderBy(r => r.Date)];
     }
 
     /// <summary>
@@ -260,63 +252,40 @@ public sealed class TimeSeriesStore : IDisposable
     public List<(DateTime Date, decimal Value)> GetAll()
 #pragma warning restore MA0016
     {
-        var results = new List<(DateTime Date, decimal Value)>();
-
-        var optimizedPath = _basePath + ".atbt";
-        if (File.Exists(optimizedPath))
+        lock (_compactionService.SyncRoot)
         {
-            try
+            _compactionService.ThrowIfUnavailable();
+            var reader = _compactionService.PersistedReader;
+            if (reader == null)
             {
-                using var reader = CreateReader(optimizedPath);
-                var count = reader.ObservationCount;
-                for (var i = 0; i < count; i++)
-                {
-                    results.Add(reader.GetAt(i));
-                }
+                return [];
             }
-            catch (IOException)
-            {
-                // File may have been swapped during read
-            }
-        }
 
-        return results;
+            var values = reader.View.GetValuesSpan();
+            var results = new List<(DateTime Date, decimal Value)>(values.Length);
+            for (var i = 0; i < values.Length; i++)
+            {
+                ref readonly var entry = ref values[i];
+                results.Add((entry.Date, entry.Value));
+            }
+
+            return results;
+        }
     }
 
     /// <inheritdoc />
     public void Dispose()
     {
-        if (_disposed)
-        {
-            return;
-        }
-
-        _disposed = true;
+        // Do not hold the operation lock while joining background compaction.
         _compactionService.Dispose();
-    }
-
-    private static TimeSeriesReader CreateReader(string filePath)
-    {
-        return new TimeSeriesReader(new MemoryMappedByteSource(filePath), ownsSource: true);
-    }
-
-    /// <summary>
-    /// Gets the value indices from the active MemTable safely.
-    /// </summary>
-    private IReadOnlyList<int> GetActiveMemTableValueIndices()
-    {
-        // Use the CompactionService's thread-safe accessor
-        return _compactionService.ActiveMemTable.GetValueIndices();
     }
 
     private int GetNextIndex()
     {
         var fileCount = GetOptimizedFileCount();
-        var memIndices = GetActiveMemTableValueIndices();
-
-        if (memIndices.Count > 0)
+        if (_compactionService.ActiveMemTable.TryGetMaxValueIndex(out var maxMemIndex))
         {
-            return Math.Max(fileCount, memIndices[^1] + 1);
+            return Math.Max(fileCount, maxMemIndex + 1);
         }
 
         return fileCount;
@@ -324,21 +293,6 @@ public sealed class TimeSeriesStore : IDisposable
 
     private int GetOptimizedFileCount()
     {
-        var optimizedPath = _basePath + ".atbt";
-        if (!File.Exists(optimizedPath))
-        {
-            return 0;
-        }
-
-        try
-        {
-            using var reader = CreateReader(optimizedPath);
-            return (int)reader.ObservationCount;
-        }
-        catch (IOException)
-        {
-            // File may have been swapped during read
-            return 0;
-        }
+        return (int)(_compactionService.PersistedReader?.ObservationCount ?? 0);
     }
 }

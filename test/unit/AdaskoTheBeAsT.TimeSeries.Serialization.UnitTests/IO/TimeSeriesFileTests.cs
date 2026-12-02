@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using AdaskoTheBeAsT.TimeSeries.Serialization;
 using AwesomeAssertions;
@@ -13,7 +14,7 @@ public sealed class TimeSeriesFileTests : IDisposable
 
     public TimeSeriesFileTests()
     {
-        _testDirectory = Path.Combine(Path.GetTempPath(), "TimeSeriesFileTests", Guid.NewGuid().ToString());
+        _testDirectory = Path.Combine(Path.GetTempPath(), nameof(TimeSeriesFileTests), Guid.NewGuid().ToString());
         Directory.CreateDirectory(_testDirectory);
     }
 
@@ -51,9 +52,9 @@ public sealed class TimeSeriesFileTests : IDisposable
                 Directory.Delete(_testDirectory, recursive: true);
             }
         }
-        catch
+        catch (Exception)
         {
-            // ignore
+            Debug.WriteLine("Test directory cleanup failed.");
         }
     }
 

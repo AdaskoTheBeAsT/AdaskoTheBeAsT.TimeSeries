@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -9,7 +10,6 @@ using AdaskoTheBeAsT.TimeSeries.Serialization;
 using AwesomeAssertions;
 using ExcelDataReader;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace AdaskoTheBeAsT.TimeSeries.Serialization.IntegrationTests;
 
@@ -32,7 +32,7 @@ public sealed class NbpDataLoadTests : IDisposable
     public NbpDataLoadTests(ITestOutputHelper output)
     {
         _output = output;
-        _testDirectory = Path.Combine(Path.GetTempPath(), "NbpDataLoadTests", Guid.NewGuid().ToString());
+        _testDirectory = Path.Combine(Path.GetTempPath(), nameof(NbpDataLoadTests), Guid.NewGuid().ToString());
         Directory.CreateDirectory(_testDirectory);
 
         var currentDir = Directory.GetCurrentDirectory();
@@ -54,9 +54,9 @@ public sealed class NbpDataLoadTests : IDisposable
                     File.Delete(file);
                 }
             }
-            catch
+            catch (Exception)
             {
-                // Ignore cleanup errors
+                Debug.WriteLine("Integration test file cleanup failed.");
             }
         }
 
@@ -67,9 +67,9 @@ public sealed class NbpDataLoadTests : IDisposable
                 Directory.Delete(_testDirectory, recursive: true);
             }
         }
-        catch
+        catch (Exception)
         {
-            // Ignore cleanup errors
+            Debug.WriteLine("Integration test directory cleanup failed.");
         }
     }
 
@@ -129,12 +129,12 @@ public sealed class NbpDataLoadTests : IDisposable
 
         var first = reader.GetFirst();
         first.Should().NotBeNull();
-        first!.Value.Date.Year.Should().Be(1984);
+        first.Value.Date.Year.Should().Be(1984);
         _output.WriteLine($"First observation: {first.Value.Date:yyyy-MM-dd} = {first.Value.Value:F4} PLN/USD");
 
         var last = reader.GetLatest();
         last.Should().NotBeNull();
-        _output.WriteLine($"Last observation: {last!.Value.Date:yyyy-MM-dd} = {last.Value.Value:F4} PLN/USD");
+        _output.WriteLine($"Last observation: {last.Value.Date:yyyy-MM-dd} = {last.Value.Value:F4} PLN/USD");
 
         // Step 6: Output statistics
         var fileInfo = new FileInfo(atbtPath);
@@ -380,7 +380,7 @@ public sealed class NbpDataLoadTests : IDisposable
     {
         var json = File.ReadAllText(filePath);
         using var doc = JsonDocument.Parse(json);
-        var rates = new List<(DateTime Date, decimal Rate)>();
+        var observations = new List<(DateTime Date, decimal Rate)>();
 
         foreach (var rate in doc.RootElement.GetProperty("rates").EnumerateArray())
         {
@@ -391,10 +391,10 @@ public sealed class NbpDataLoadTests : IDisposable
                 CultureInfo.InvariantCulture,
                 DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal);
             var mid = rate.GetProperty("mid").GetDecimal();
-            rates.Add((date, mid));
+            observations.Add((date, mid));
         }
 
-        return rates;
+        return observations;
     }
 
     private static List<(DateTime Date, decimal Rate)> LoadAllRatesLimited(string[] jsonFiles, int maxCount = 900)
@@ -609,9 +609,9 @@ public sealed class NbpDataLoadTests : IDisposable
                     rates.Add((date, rate));
                 }
             }
-            catch
+            catch (Exception)
             {
-                // Skip invalid rows
+                Debug.WriteLine("Skipping an invalid exchange-rate fixture row.");
             }
         }
 

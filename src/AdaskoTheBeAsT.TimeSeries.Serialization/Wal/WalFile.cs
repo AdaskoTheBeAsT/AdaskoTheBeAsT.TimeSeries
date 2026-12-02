@@ -1,5 +1,8 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Hashing;
 using System.Runtime.CompilerServices;
@@ -16,21 +19,34 @@ namespace AdaskoTheBeAsT.TimeSeries.Serialization;
 public sealed class WalFile : IDisposable
 #pragma warning restore SCS0018
 {
-    private readonly FileStream _stream;
+    private const int ScanBufferSize = 256 * 1024;
+    private const int BufferedStreamSize = 64 * 1024;
+    private const int StackRecordBufferSize = 256;
+    private const int MaxKnownRecordSize = WalConstants.EntryHeaderSize + AtbtConstants.RevisionEntrySize + WalConstants.MaxIntegrityTagLength;
+
+    private readonly string _filePath;
     private readonly Lock _writeLock = new();
-    private readonly WalOptions _walOptions;
+    private readonly Crc32 _writeCrc = new();
     private readonly DurabilityOptions _durabilityOptions;
     private readonly IBlockProtector _blockProtector;
     private readonly FlushPolicy _flushPolicy;
     private readonly TimeSpan _flushInterval;
     private readonly bool _enableFsync;
+    private FileStream _stream;
     private bool _checksumEnabled;
     private int _integrityTagLength;
     private WalFileFeatures _fileFlags;
     private long _lastFlushTicks;
     private long _currentSequenceNumber;
+    private long _firstSequenceNumber = 1;
     private long _lastCheckpointSequenceNumber;
+    private long _writeOffset;
+    private bool _streamAtEnd;
+    private bool _hasBufferedWrites;
+    private bool _pendingInitialScan;
+    private bool _streamClosed;
     private bool _disposed;
+    private Exception? _writeFailure;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="WalFile"/> class.
@@ -50,7 +66,8 @@ public sealed class WalFile : IDisposable
                     FlushInterval = TimeSpan.Zero,
                 },
                 Integrity = WalIntegrityOptions.Default.Clone(),
-            })
+            },
+            deferScan: false)
     {
     }
 
@@ -60,12 +77,18 @@ public sealed class WalFile : IDisposable
     /// <param name="filePath">Path to WAL file.</param>
     /// <param name="options">Combined WAL options.</param>
     public WalFile(string filePath, WalOptions? options)
+        : this(filePath, options, deferScan: false)
+    {
+    }
+
+    internal WalFile(string filePath, WalOptions? options, bool deferScan)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
-        _walOptions = (options ?? WalOptions.Default).Clone();
-        _durabilityOptions = _walOptions.Durability ?? DurabilityOptions.Default;
-        _blockProtector = _walOptions.Integrity.BlockProtector ?? NoOpBlockProtector.Instance;
-        _checksumEnabled = _walOptions.Integrity.EnableChecksums;
+        _filePath = filePath;
+        var walOptions = (options ?? WalOptions.Default).Clone();
+        _durabilityOptions = walOptions.Durability ?? DurabilityOptions.Default;
+        _blockProtector = walOptions.Integrity.BlockProtector ?? NoOpBlockProtector.Instance;
+        _checksumEnabled = walOptions.Integrity.EnableChecksums;
         _integrityTagLength = Math.Min(_blockProtector.TagLength, WalConstants.MaxIntegrityTagLength);
         if (_blockProtector.TagLength > WalConstants.MaxIntegrityTagLength)
         {
@@ -84,17 +107,25 @@ public sealed class WalFile : IDisposable
             isNew ? FileMode.CreateNew : FileMode.Open,
             FileAccess.ReadWrite,
             FileShare.Read,
-            bufferSize: 4096,
+            GetStreamBufferSize(),
             GetFileOptions());
 #pragma warning restore SCS0018
 
-        if (isNew)
+        try
         {
-            InitializeNewFile();
+            if (isNew)
+            {
+                InitializeNewFile();
+            }
+            else
+            {
+                LoadExistingFile(scanEntries: !deferScan);
+            }
         }
-        else
+        catch
         {
-            LoadExistingFile();
+            _stream.Dispose();
+            throw;
         }
     }
 
@@ -111,11 +142,31 @@ public sealed class WalFile : IDisposable
     /// <summary>
     /// Gets the current file size in bytes.
     /// </summary>
-    public long Size => _stream.Length;
+    public long Size
+    {
+        get
+        {
+            lock (_writeLock)
+            {
+                ThrowIfUnavailable();
+                return _writeOffset;
+            }
+        }
+    }
+
+    internal long RecoveryFloor => _firstSequenceNumber - 1;
+
+    internal bool IsFaulted => _writeFailure != null;
+
+    internal Action<WalWriteStage>? WriteObserver { get; set; }
 
     /// <summary>
     /// Appends a value entry to the WAL.
     /// </summary>
+    /// <param name="observationIndex">Position of the observation.</param>
+    /// <param name="date">Observation date.</param>
+    /// <param name="value">Observation value.</param>
+    [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public long AppendValue(int observationIndex, DateTime date, decimal value)
     {
@@ -128,23 +179,20 @@ public sealed class WalFile : IDisposable
     /// <summary>
     /// Appends a revision entry to the WAL.
     /// </summary>
+    /// <param name="observationIndex">Position of the observation.</param>
+    /// <param name="revision">Revision to append.</param>
+    [SkipLocalsInit]
     public long AppendRevision(int observationIndex, in RevisionEntry revision)
     {
         Span<byte> payload = stackalloc byte[AtbtConstants.RevisionEntrySize];
-        unsafe
-        {
-            fixed (byte* ptr = payload)
-            {
-                RevisionEntrySerializer.Write(ptr, in revision);
-            }
-        }
-
+        RevisionEntrySerializer.Write(payload, in revision);
         return AppendEntry(WalEntryType.AddRevision, observationIndex, payload);
     }
 
     /// <summary>
     /// Appends a delete marker to the WAL.
     /// </summary>
+    /// <param name="observationIndex">Position to delete.</param>
     public long AppendDelete(int observationIndex)
     {
         return AppendEntry(WalEntryType.DeleteValue, observationIndex, ReadOnlySpan<byte>.Empty);
@@ -155,21 +203,27 @@ public sealed class WalFile : IDisposable
     /// </summary>
     public long WriteCheckpoint()
     {
-        var seqNum = AppendEntry(WalEntryType.Checkpoint, -1, ReadOnlySpan<byte>.Empty);
-        _lastCheckpointSequenceNumber = seqNum;
-        return seqNum;
+        lock (_writeLock)
+        {
+            var seqNum = AppendEntry(WalEntryType.Checkpoint, -1, ReadOnlySpan<byte>.Empty);
+            _lastCheckpointSequenceNumber = seqNum;
+            return seqNum;
+        }
     }
 
     /// <summary>
     /// Reads all entries from a sequence number.
     /// </summary>
+    /// <param name="fromSequenceNumber">First sequence number to include.</param>
     public IReadOnlyList<WalEntry> ReadFrom(long fromSequenceNumber)
     {
         var results = new List<WalEntry>();
 
         lock (_writeLock)
         {
-            ReadFromInternal(fromSequenceNumber, results);
+            ThrowIfUnavailable();
+            var collector = new ListCollectorVisitor(results);
+            _ = ScanEntries(fromSequenceNumber, ref collector, out _, out _);
         }
 
         return results;
@@ -179,41 +233,196 @@ public sealed class WalFile : IDisposable
     /// Truncates WAL up to (but not including) the given sequence number.
     /// Creates a new WAL file with only entries >= truncateUpTo.
     /// </summary>
+    /// <param name="keepFromSequenceNumber">First sequence number to retain.</param>
     public void TruncateTo(long keepFromSequenceNumber)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(keepFromSequenceNumber);
         lock (_writeLock)
         {
-            var entriesToKeep = new List<WalEntry>();
-            ReadFromInternal(keepFromSequenceNumber, entriesToKeep);
-
-            // Rewrite file with only kept entries
-            _stream.Position = WalConstants.FileHeaderSize;
-            _stream.SetLength(WalConstants.FileHeaderSize);
-
-            foreach (var entry in entriesToKeep)
-            {
-                WriteEntryDirect(entry.Header, entry.Payload.AsSpan(), entry.IntegrityTag.AsSpan());
-            }
-
-            FlushAccordingToPolicy();
+            ThrowIfUnavailable();
+            PublishTruncatedWal(keepFromSequenceNumber);
         }
     }
 
     /// <inheritdoc />
     public void Dispose()
     {
-        if (_disposed)
+        lock (_writeLock)
         {
-            return;
-        }
+            if (_disposed)
+            {
+                return;
+            }
 
-        _disposed = true;
-        _stream.Dispose();
+            _disposed = true;
+            if (_streamClosed)
+            {
+                return;
+            }
+
+            try
+            {
+                if (_writeFailure == null && (_flushPolicy != FlushPolicy.None || _hasBufferedWrites))
+                {
+                    _stream.Flush(flushToDisk: _flushPolicy != FlushPolicy.None && _enableFsync);
+                    _hasBufferedWrites = false;
+                }
+            }
+            finally
+            {
+                _streamClosed = true;
+                _stream.Dispose();
+            }
+        }
     }
 
-    private static uint ComputeChecksum(ReadOnlySpan<byte> headerWithoutChecksum, ReadOnlySpan<byte> payload)
+    internal void ScanAndRecover<TVisitor>(long fromSequenceNumber, ref TVisitor visitor, long minimumSequenceNumber)
+        where TVisitor : struct, IWalEntryVisitor
     {
-        var crc = new Crc32();
+        lock (_writeLock)
+        {
+            ThrowIfUnavailable();
+            if (_pendingInitialScan)
+            {
+                _pendingInitialScan = false;
+                var validEnd = ScanEntries(fromSequenceNumber, ref visitor, out var lastSeq, out var lastCkpt);
+                if (validEnd < _stream.Length)
+                {
+                    // Only a physically incomplete final record can be repaired. A complete
+                    // invalid record throws above and leaves the file unchanged.
+                    _stream.SetLength(validEnd);
+                    _stream.Flush(flushToDisk: true);
+                }
+
+                _writeOffset = validEnd;
+                _streamAtEnd = false;
+                _currentSequenceNumber = Math.Max(lastSeq, minimumSequenceNumber);
+                _lastCheckpointSequenceNumber = lastCkpt;
+                return;
+            }
+
+            _currentSequenceNumber = Math.Max(_currentSequenceNumber, minimumSequenceNumber);
+        }
+    }
+
+    internal void EnsureSequenceAtLeast(long sequenceNumber)
+    {
+        lock (_writeLock)
+        {
+            ThrowIfUnavailable();
+            _currentSequenceNumber = Math.Max(_currentSequenceNumber, sequenceNumber);
+        }
+    }
+
+    [SkipLocalsInit]
+#pragma warning disable MA0051 // Method is too long
+    internal long AppendValuesBatch(
+        int startIndex,
+        ReadOnlySpan<(DateTime Date, decimal Value)> observations,
+        out long firstSequenceNumber)
+    {
+        if (observations.IsEmpty)
+        {
+            firstSequenceNumber = 0;
+            return _currentSequenceNumber;
+        }
+
+        ArgumentOutOfRangeException.ThrowIfNegative(startIndex);
+
+        if (WriteObserver != null)
+        {
+            firstSequenceNumber = 0;
+            long lastSeq = 0;
+            for (var i = 0; i < observations.Length; i++)
+            {
+                var (date, value) = observations[i];
+                lastSeq = AppendValue(startIndex + i, date, value);
+                if (i == 0)
+                {
+                    firstSequenceNumber = lastSeq;
+                }
+            }
+
+            return lastSeq;
+        }
+
+        lock (_writeLock)
+        {
+            ThrowIfUnavailable();
+
+            var entrySize = WalConstants.EntryHeaderSize + 24 + _integrityTagLength;
+            var totalBytesLong = (long)observations.Length * entrySize;
+            var chunkCapacityEntries = Math.Max(1, Math.Min(observations.Length, ScanBufferSize / entrySize));
+            var bufferSize = checked(chunkCapacityEntries * entrySize);
+            var rented = ArrayPool<byte>.Shared.Rent(bufferSize);
+
+            var seqNum = _currentSequenceNumber;
+            firstSequenceNumber = checked(seqNum + 1);
+            var timestamp = DateTime.UtcNow.Ticks;
+
+            try
+            {
+                var processed = 0;
+                while (processed < observations.Length)
+                {
+                    var batchCount = Math.Min(chunkCapacityEntries, observations.Length - processed);
+                    var offset = 0;
+
+                    for (var i = 0; i < batchCount; i++)
+                    {
+                        seqNum = checked(seqNum + 1);
+                        var (date, value) = observations[processed + i];
+                        var obsIndex = checked(startIndex + processed + i);
+                        var record = rented.AsSpan(offset, entrySize);
+
+                        AssembleRecord(
+                            record,
+                            seqNum,
+                            WalEntryType.AddValue,
+                            obsIndex,
+                            timestamp,
+                            date.Ticks,
+                            value);
+
+                        offset += entrySize;
+                    }
+
+                    WriteBufferChunk(rented.AsSpan(0, offset));
+                    processed += batchCount;
+                }
+
+                FlushAccordingToPolicy();
+                _currentSequenceNumber = seqNum;
+                _ = totalBytesLong;
+                return seqNum;
+            }
+            catch (Exception ex)
+            {
+                _writeFailure = ex;
+                throw;
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented, clearArray: true);
+            }
+        }
+    }
+#pragma warning restore MA0051
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void ThrowIfUnavailable()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_writeFailure != null)
+        {
+            throw new InvalidOperationException("WAL append outcome is uncertain. Close and reopen to recover.", _writeFailure);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint ComputeChecksum(ReadOnlySpan<byte> headerWithoutChecksum, ReadOnlySpan<byte> payload, Crc32 crc)
+    {
+        crc.Reset();
         crc.Append(headerWithoutChecksum);
         if (!payload.IsEmpty)
         {
@@ -223,90 +432,278 @@ public sealed class WalFile : IDisposable
         return crc.GetCurrentHashAsUInt32();
     }
 
-#pragma warning disable MA0051 // Method is too long
-    private void ReadFromInternal(long fromSequenceNumber, List<WalEntry> results)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void AssembleRecord(
+        Span<byte> record,
+        long seqNum,
+        WalEntryType entryType,
+        int observationIndex,
+        long timestamp,
+        long dateTicks,
+        decimal value)
     {
-        _stream.Position = WalConstants.FileHeaderSize;
+        MemoryMarshal.Write(record, seqNum);
+        record[8] = (byte)entryType;
+        MemoryMarshal.Write(record.Slice(9), observationIndex);
+        MemoryMarshal.Write(record.Slice(13), timestamp);
+        MemoryMarshal.Write(record.Slice(21), 24);
 
-        var headerBuffer = new byte[WalConstants.EntryHeaderSize];
+        var payload = record.Slice(WalConstants.EntryHeaderSize, 24);
+        MemoryMarshal.Write(payload, dateTicks);
+        MemoryMarshal.Write(payload.Slice(8), value);
 
-        while (_stream.Position < _stream.Length)
+        var checksum = _checksumEnabled
+            ? ComputeChecksum(record[..25], payload, _writeCrc)
+            : 0u;
+        MemoryMarshal.Write(record.Slice(25), checksum);
+
+        if (_integrityTagLength > 0)
         {
-            var startPos = _stream.Position;
-            var bytesRead = _stream.Read(headerBuffer, 0, WalConstants.EntryHeaderSize);
-
-            if (bytesRead < WalConstants.EntryHeaderSize)
+            var tagSpan = record.Slice(WalConstants.EntryHeaderSize + 24, _integrityTagLength);
+            var protectResult = _blockProtector.Protect(record[..WalConstants.EntryHeaderSize], payload, tagSpan);
+            if (!protectResult.Success)
             {
-                break; // Incomplete entry (crash during write)
+                throw new CryptographicException($"Failed to produce integrity tag: {protectResult.Reason}.");
             }
-
-            var header = MemoryMarshal.Read<WalEntryHeader>(headerBuffer);
-
-            // Validate payload size to prevent reading corrupted data
-            if (header.PayloadSize < 0 || header.PayloadSize > WalConstants.MaxPayloadSize)
-            {
-                break; // Corrupted entry - invalid payload size
-            }
-
-            var entrySize = WalConstants.EntryHeaderSize + header.PayloadSize + _integrityTagLength;
-            var newPos = startPos + entrySize;
-            if (newPos > _stream.Length)
-            {
-                break; // Corrupted entry - payload or tag extends beyond file
-            }
-
-            if (header.SequenceNumber < fromSequenceNumber)
-            {
-                _stream.Position = newPos;
-                continue;
-            }
-
-            byte[] payload = [];
-            if (header.PayloadSize > 0)
-            {
-                payload = new byte[header.PayloadSize];
-                bytesRead = _stream.Read(payload, 0, header.PayloadSize);
-                if (bytesRead < header.PayloadSize)
-                {
-                    break; // Incomplete entry
-                }
-            }
-
-            byte[] integrityTag = [];
-            if (_integrityTagLength > 0)
-            {
-                integrityTag = new byte[_integrityTagLength];
-                bytesRead = _stream.Read(integrityTag, 0, _integrityTagLength);
-                if (bytesRead < _integrityTagLength)
-                {
-                    break; // Incomplete integrity trailer
-                }
-            }
-
-            if (_checksumEnabled)
-            {
-                // Verify checksum (header without checksum field = 25 bytes)
-                var expectedChecksum = ComputeChecksum(headerBuffer.AsSpan(0, 25), payload);
-                if (expectedChecksum != header.Checksum)
-                {
-                    break; // Corrupted entry
-                }
-            }
-
-            if (_integrityTagLength > 0)
-            {
-                var verifyResult = _blockProtector.Verify(headerBuffer, payload, integrityTag);
-                if (!verifyResult.Success)
-                {
-                    break; // Integrity failure
-                }
-            }
-
-            results.Add(new WalEntry(header, payload, integrityTag));
         }
     }
-#pragma warning restore MA0051 // Method is too long
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void WriteBufferChunk(ReadOnlySpan<byte> data)
+    {
+        if (_flushPolicy == FlushPolicy.EveryWrite && !_hasBufferedWrites)
+        {
+            RandomAccess.Write(_stream.SafeFileHandle, data, _writeOffset);
+            _writeOffset += data.Length;
+            _streamAtEnd = false;
+            return;
+        }
+
+        if (!_streamAtEnd)
+        {
+            _stream.Position = _writeOffset;
+            _streamAtEnd = true;
+        }
+
+        _stream.Write(data);
+        _writeOffset += data.Length;
+        _hasBufferedWrites = true;
+    }
+
+#pragma warning disable SCS0018, SEC0116 // Replacement paths derive from the already validated WAL path.
+    private void PublishTruncatedWal(long keepFrom)
+    {
+        var pending = _filePath + ".pending." + Guid.NewGuid().ToString("N");
+        var effectiveFirstSeq = Math.Max(keepFrom, 1);
+        var writeBuffer = ArrayPool<byte>.Shared.Rent(ScanBufferSize);
+        try
+        {
+            var newLength = WritePendingTruncatedWal(pending, keepFrom, effectiveFirstSeq, writeBuffer);
+
+            _streamClosed = true;
+            _stream.Dispose();
+            try
+            {
+                DurableFilePublication.Replace(pending, _filePath);
+#pragma warning disable IDISP003 // The previous stream was disposed before attempting atomic replacement.
+                _stream = new FileStream(
+                    _filePath,
+                    FileMode.Open,
+                    FileAccess.ReadWrite,
+                    FileShare.Read,
+                    GetStreamBufferSize(),
+                    GetFileOptions());
+#pragma warning restore IDISP003
+                _streamClosed = false;
+                _firstSequenceNumber = effectiveFirstSeq;
+                _currentSequenceNumber = Math.Max(_currentSequenceNumber, effectiveFirstSeq - 1);
+                _writeOffset = newLength;
+                _streamAtEnd = false;
+                _hasBufferedWrites = false;
+            }
+            catch (Exception ex)
+            {
+                // A failed durability barrier or reopen leaves an uncertain WAL.
+                // The original stream is already closed; require recovery.
+                _writeFailure = ex;
+                throw;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(writeBuffer, clearArray: true);
+            if (File.Exists(pending))
+            {
+                File.Delete(pending);
+            }
+        }
+    }
+
+    private long WritePendingTruncatedWal(string pendingPath, long keepFrom, long effectiveFirstSeq, byte[] writeBuffer)
+    {
+        using var output = new FileStream(
+            pendingPath,
+            FileMode.CreateNew,
+            FileAccess.Write,
+            FileShare.None,
+            BufferedStreamSize,
+            FileOptions.None);
+        var header = new WalFileHeader(effectiveFirstSeq, _fileFlags, _integrityTagLength);
+        Span<byte> headerBytes = stackalloc byte[WalConstants.FileHeaderSize];
+        MemoryMarshal.Write(headerBytes, in header);
+        output.Write(headerBytes);
+
+        var streamWriter = new RetainedEntryStreamVisitor(output, writeBuffer);
+        _ = ScanEntries(keepFrom, ref streamWriter, out _, out _);
+        streamWriter.Flush();
+        output.Flush(flushToDisk: true);
+        return output.Length;
+    }
+#pragma warning restore SCS0018, SEC0116
+
+#pragma warning disable MA0051 // Method is too long
+    private long ScanEntries<TVisitor>(
+        long fromSequenceNumber,
+        ref TVisitor visitor,
+        out long lastSequenceNumber,
+        out long lastCheckpointSequenceNumber)
+        where TVisitor : struct, IWalEntryVisitor
+    {
+        if (_hasBufferedWrites)
+        {
+            _stream.Flush(flushToDisk: false);
+            _hasBufferedWrites = false;
+        }
+
+        var fileLength = _stream.Length;
+        var validEnd = (long)WalConstants.FileHeaderSize;
+        var previousSequence = _firstSequenceNumber - 1;
+        lastSequenceNumber = previousSequence;
+        lastCheckpointSequenceNumber = 0;
+
+        if (fileLength <= WalConstants.FileHeaderSize)
+        {
+            return validEnd;
+        }
+
+        var buffer = ArrayPool<byte>.Shared.Rent(ScanBufferSize);
+        var checksum = new Crc32();
+        var filePos = (long)WalConstants.FileHeaderSize;
+        var buffered = 0;
+        var pos = 0;
+
+        try
+        {
+            while (true)
+            {
+                var available = buffered - pos;
+                if (available < MaxKnownRecordSize && filePos < fileLength)
+                {
+                    if (available > 0 && pos > 0)
+                    {
+                        buffer.AsSpan(pos, available).CopyTo(buffer);
+                    }
+
+                    buffered = available;
+                    pos = 0;
+
+                    while (buffered < buffer.Length && filePos < fileLength)
+                    {
+                        var toRead = (int)Math.Min(buffer.Length - buffered, fileLength - filePos);
+                        var read = RandomAccess.Read(_stream.SafeFileHandle, buffer.AsSpan(buffered, toRead), filePos);
+                        if (read <= 0)
+                        {
+                            break;
+                        }
+
+                        buffered += read;
+                        filePos += read;
+                    }
+
+                    available = buffered - pos;
+                }
+
+                if (available == 0)
+                {
+                    break;
+                }
+
+                if (available < WalConstants.EntryHeaderSize)
+                {
+                    return validEnd;
+                }
+
+                var headerSpan = buffer.AsSpan(pos, WalConstants.EntryHeaderSize);
+                var header = MemoryMarshal.Read<WalEntryHeader>(headerSpan);
+                var expectedPayloadSize = header.EntryType switch
+                {
+                    WalEntryType.AddValue => 24,
+                    WalEntryType.AddRevision => AtbtConstants.RevisionEntrySize,
+                    WalEntryType.DeleteValue or WalEntryType.Checkpoint => 0,
+                    _ => throw new InvalidDataException("Unknown WAL entry type."),
+                };
+                if (header.PayloadSize != expectedPayloadSize ||
+                    header.SequenceNumber <= previousSequence ||
+                    header.TimestampTicks < DateTime.MinValue.Ticks ||
+                    header.TimestampTicks > DateTime.MaxValue.Ticks ||
+                    (header.EntryType == WalEntryType.Checkpoint ? header.ObservationIndex != -1 : header.ObservationIndex < 0))
+                {
+                    throw new InvalidDataException("Invalid WAL entry header.");
+                }
+
+                var entrySize = WalConstants.EntryHeaderSize + header.PayloadSize + _integrityTagLength;
+                if (available < entrySize)
+                {
+                    return validEnd;
+                }
+
+                var payloadSpan = buffer.AsSpan(pos + WalConstants.EntryHeaderSize, header.PayloadSize);
+                var integrityTagSpan = buffer.AsSpan(pos + WalConstants.EntryHeaderSize + header.PayloadSize, _integrityTagLength);
+
+                if (_checksumEnabled)
+                {
+                    var expectedChecksum = ComputeChecksum(headerSpan[..25], payloadSpan, checksum);
+                    if (expectedChecksum != header.Checksum)
+                    {
+                        throw new InvalidDataException("WAL entry checksum mismatch.");
+                    }
+                }
+
+                if (_integrityTagLength > 0)
+                {
+                    var verifyResult = _blockProtector.Verify(headerSpan, payloadSpan, integrityTagSpan);
+                    if (!verifyResult.Success)
+                    {
+                        throw new InvalidDataException("WAL entry integrity verification failed.");
+                    }
+                }
+
+                previousSequence = header.SequenceNumber;
+                lastSequenceNumber = header.SequenceNumber;
+                if (header.EntryType == WalEntryType.Checkpoint)
+                {
+                    lastCheckpointSequenceNumber = header.SequenceNumber;
+                }
+
+                pos += entrySize;
+                validEnd += entrySize;
+
+                if (header.SequenceNumber >= fromSequenceNumber)
+                {
+                    visitor.Visit(in header, payloadSpan, integrityTagSpan);
+                }
+            }
+
+            return validEnd;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+        }
+    }
+#pragma warning restore MA0051
+
+    [SkipLocalsInit]
     private long AppendEntry(WalEntryType entryType, int observationIndex, ReadOnlySpan<byte> payload)
     {
         if (payload.Length > WalConstants.MaxPayloadSize)
@@ -318,67 +715,118 @@ public sealed class WalFile : IDisposable
 
         lock (_writeLock)
         {
-            var seqNum = ++_currentSequenceNumber;
-            var timestamp = DateTime.UtcNow.Ticks;
-
-            // Compute checksum (header without checksum field + payload)
-            Span<byte> headerForChecksum = stackalloc byte[25];
-            MemoryMarshal.Write(headerForChecksum, seqNum);
-            headerForChecksum[8] = (byte)entryType;
-            MemoryMarshal.Write(headerForChecksum.Slice(9), observationIndex);
-            MemoryMarshal.Write(headerForChecksum.Slice(13), timestamp);
-            MemoryMarshal.Write(headerForChecksum.Slice(21), payload.Length);
-
-            var checksum = _checksumEnabled
-                ? ComputeChecksum(headerForChecksum, payload)
-                : 0u;
-
-            var header = new WalEntryHeader(seqNum, entryType, observationIndex, timestamp, payload.Length, checksum);
-            Span<byte> headerBytes = stackalloc byte[WalConstants.EntryHeaderSize];
-            MemoryMarshal.Write(headerBytes, in header);
-
-            _stream.Position = _stream.Length;
-
-            if (_integrityTagLength > 0)
+            ThrowIfUnavailable();
+            if (entryType != WalEntryType.Checkpoint)
             {
-                Span<byte> tagBuffer = _integrityTagLength <= 64
-                    ? stackalloc byte[_integrityTagLength]
-                    : new byte[_integrityTagLength];
+                ArgumentOutOfRangeException.ThrowIfNegative(observationIndex);
+            }
 
-                var protectResult = _blockProtector.Protect(headerBytes, payload, tagBuffer);
-                if (!protectResult.Success)
+            var seqNum = checked(_currentSequenceNumber + 1);
+            var totalLen = WalConstants.EntryHeaderSize + payload.Length + _integrityTagLength;
+            var rented = totalLen > StackRecordBufferSize ? ArrayPool<byte>.Shared.Rent(totalLen) : null;
+            var record = rented is null
+                ? stackalloc byte[StackRecordBufferSize]
+                : rented.AsSpan();
+
+            try
+            {
+                var recordSlice = record[..totalLen];
+                EncodeRecord(seqNum, entryType, observationIndex, DateTime.UtcNow.Ticks, payload, recordSlice);
+                WriteEncodedRecord(recordSlice, payload.Length);
+            }
+            finally
+            {
+                if (rented != null)
                 {
-                    throw new CryptographicException($"Failed to produce integrity tag: {protectResult.Reason}.");
+                    ArrayPool<byte>.Shared.Return(rented, clearArray: true);
                 }
-
-                WriteEntryDirect(header, payload, tagBuffer[.._integrityTagLength]);
-            }
-            else
-            {
-                WriteEntryDirect(header, payload, ReadOnlySpan<byte>.Empty);
             }
 
-            FlushAccordingToPolicy();
-
+            _currentSequenceNumber = seqNum;
             return seqNum;
         }
     }
 
-    private void WriteEntryDirect(in WalEntryHeader header, ReadOnlySpan<byte> payload, ReadOnlySpan<byte> integrityTag)
+    private void WriteEncodedRecord(ReadOnlySpan<byte> recordSlice, int payloadLength)
     {
-        Span<byte> headerBytes = stackalloc byte[WalConstants.EntryHeaderSize];
-        MemoryMarshal.Write(headerBytes, in header);
-        _stream.Write(headerBytes);
+        try
+        {
+            if (WriteObserver is { } observer)
+            {
+                if (!_streamAtEnd)
+                {
+                    _stream.Position = _writeOffset;
+                    _streamAtEnd = true;
+                }
 
+                var payloadSlice = recordSlice.Slice(WalConstants.EntryHeaderSize, payloadLength);
+                var tagSlice = recordSlice.Slice(WalConstants.EntryHeaderSize + payloadLength, _integrityTagLength);
+                WriteObservedEntry(recordSlice[..WalConstants.EntryHeaderSize], payloadSlice, tagSlice, observer);
+                _writeOffset += recordSlice.Length;
+                _hasBufferedWrites = true;
+            }
+            else
+            {
+                WriteBufferChunk(recordSlice);
+            }
+
+            FlushAccordingToPolicy();
+        }
+        catch (Exception ex)
+        {
+            // Header/payload/tag or fsync may have reached disk despite failure.
+            // Do not append behind an uncertain tail or publish a cutoff over it.
+            _writeFailure = ex;
+            throw;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void EncodeRecord(
+        long seqNum,
+        WalEntryType entryType,
+        int observationIndex,
+        long timestamp,
+        ReadOnlySpan<byte> payload,
+        Span<byte> recordSlice)
+    {
+        MemoryMarshal.Write(recordSlice, seqNum);
+        recordSlice[8] = (byte)entryType;
+        MemoryMarshal.Write(recordSlice.Slice(9), observationIndex);
+        MemoryMarshal.Write(recordSlice.Slice(13), timestamp);
+        MemoryMarshal.Write(recordSlice.Slice(21), payload.Length);
+
+        var payloadSlice = recordSlice.Slice(WalConstants.EntryHeaderSize, payload.Length);
         if (!payload.IsEmpty)
         {
-            _stream.Write(payload);
+            payload.CopyTo(payloadSlice);
         }
 
-        if (!integrityTag.IsEmpty)
+        var checksum = _checksumEnabled
+            ? ComputeChecksum(recordSlice[..25], payloadSlice, _writeCrc)
+            : 0u;
+        MemoryMarshal.Write(recordSlice.Slice(25), checksum);
+
+        if (_integrityTagLength > 0)
         {
-            _stream.Write(integrityTag);
+            var tagSlice = recordSlice.Slice(WalConstants.EntryHeaderSize + payload.Length, _integrityTagLength);
+            var protectResult = _blockProtector.Protect(recordSlice[..WalConstants.EntryHeaderSize], payloadSlice, tagSlice);
+            if (!protectResult.Success)
+            {
+                throw new CryptographicException($"Failed to produce integrity tag: {protectResult.Reason}.");
+            }
         }
+    }
+
+    private void WriteObservedEntry(ReadOnlySpan<byte> header, ReadOnlySpan<byte> payload, ReadOnlySpan<byte> integrityTag, Action<WalWriteStage> observer)
+    {
+        ArgumentNullException.ThrowIfNull(observer);
+        _stream.Write(header);
+        observer(WalWriteStage.HeaderWritten);
+        _stream.Write(payload);
+        observer(WalWriteStage.PayloadWritten);
+        _stream.Write(integrityTag);
+        observer(WalWriteStage.TagWritten);
     }
 
     private void InitializeNewFile()
@@ -388,6 +836,9 @@ public sealed class WalFile : IDisposable
         MemoryMarshal.Write(headerBytes, in header);
 
         _stream.Write(headerBytes);
+        _writeOffset = WalConstants.FileHeaderSize;
+        _streamAtEnd = true;
+        _hasBufferedWrites = true;
         FlushAccordingToPolicy(force: true);
 
         _currentSequenceNumber = 0;
@@ -395,15 +846,17 @@ public sealed class WalFile : IDisposable
     }
 
 #pragma warning disable MA0051 // Method is too long
-    private void LoadExistingFile()
+    private void LoadExistingFile(bool scanEntries)
     {
-        Span<byte> headerBytes = stackalloc byte[WalConstants.FileHeaderSize];
-        var bytesRead = _stream.Read(headerBytes);
-
-        if (bytesRead < WalConstants.FileHeaderSize)
+        var fileLength = _stream.Length;
+        if (fileLength < WalConstants.FileHeaderSize)
         {
             throw new InvalidDataException("WAL file header is incomplete.");
         }
+
+        Span<byte> headerBytes = stackalloc byte[WalConstants.FileHeaderSize];
+        _stream.Position = 0;
+        _stream.ReadExactly(headerBytes);
 
         var header = MemoryMarshal.Read<WalFileHeader>(headerBytes);
 
@@ -413,12 +866,21 @@ public sealed class WalFile : IDisposable
         }
 
         _fileFlags = (WalFileFeatures)header.Flags;
+        const WalFileFeatures knownFlags = WalFileFeatures.ChecksumEnabled | WalFileFeatures.HasIntegrityTrailer | WalFileFeatures.UsesHmac;
+        if ((_fileFlags & ~knownFlags) != WalFileFeatures.None ||
+            header.FirstSequenceNumber < 1 ||
+            (_fileFlags.HasFlag(WalFileFeatures.HasIntegrityTrailer)
+                ? header.Reserved is <= 0 or > WalConstants.MaxIntegrityTagLength
+                : header.Reserved != 0 || _fileFlags.HasFlag(WalFileFeatures.UsesHmac)))
+        {
+            throw new InvalidDataException("Invalid WAL file features, sequence floor or trailer length.");
+        }
+
         _integrityTagLength = _fileFlags.HasFlag(WalFileFeatures.HasIntegrityTrailer)
-            ? (int)Math.Clamp(header.Reserved, 0, WalConstants.MaxIntegrityTagLength)
+            ? (int)header.Reserved
             : 0;
 
-        var checksumFlag = _fileFlags.HasFlag(WalFileFeatures.ChecksumEnabled) || _fileFlags == WalFileFeatures.None;
-        _checksumEnabled = checksumFlag || _walOptions.Integrity.EnableChecksums;
+        _checksumEnabled = _fileFlags.HasFlag(WalFileFeatures.ChecksumEnabled);
 
         if (_integrityTagLength == 0 && _blockProtector.TagLength > 0)
         {
@@ -440,25 +902,37 @@ public sealed class WalFile : IDisposable
             throw new InvalidOperationException("WAL file was created with HMAC protection; configure an HmacSha256BlockProtector with the correct key.");
         }
 
-        // Scan to find last valid sequence number and checkpoint
+        _firstSequenceNumber = header.FirstSequenceNumber;
         _currentSequenceNumber = header.FirstSequenceNumber - 1;
         _lastCheckpointSequenceNumber = 0;
+        _writeOffset = fileLength;
+        _streamAtEnd = false;
 
-        var entries = new List<WalEntry>();
-        ReadFromInternal(0, entries);
-
-#pragma warning disable S3267 // Loop cannot be simplified - need to update multiple state variables
-        foreach (var entry in entries)
+        if (!scanEntries)
         {
-            _currentSequenceNumber = entry.Header.SequenceNumber;
-            if (entry.Header.EntryType == WalEntryType.Checkpoint)
-            {
-                _lastCheckpointSequenceNumber = entry.Header.SequenceNumber;
-            }
+            _pendingInitialScan = true;
+            return;
         }
-#pragma warning restore S3267
+
+        var noOp = default(NoOpVisitor);
+        var validEnd = ScanEntries(long.MaxValue, ref noOp, out var lastSeq, out var lastCkpt);
+        if (validEnd < fileLength)
+        {
+            // Only a physically incomplete final record can be repaired. A complete
+            // invalid record throws above and leaves the file unchanged.
+            _stream.SetLength(validEnd);
+            _stream.Flush(flushToDisk: true);
+        }
+
+        _writeOffset = validEnd;
+        _streamAtEnd = false;
+        _currentSequenceNumber = lastSeq;
+        _lastCheckpointSequenceNumber = lastCkpt;
     }
-#pragma warning restore MA0051 // Method is too long
+#pragma warning restore MA0051
+
+    private int GetStreamBufferSize() =>
+        _flushPolicy == FlushPolicy.EveryWrite ? 4096 : BufferedStreamSize;
 
     private FileOptions GetFileOptions()
     {
@@ -501,23 +975,88 @@ public sealed class WalFile : IDisposable
 
         if (force || _flushPolicy == FlushPolicy.EveryWrite)
         {
-            _stream.Flush(flushToDisk: _enableFsync);
-            _lastFlushTicks = DateTime.UtcNow.Ticks;
+            WriteObserver?.Invoke(WalWriteStage.BeforeFlush);
+            if (_hasBufferedWrites || _enableFsync)
+            {
+                _stream.Flush(flushToDisk: _enableFsync);
+                _hasBufferedWrites = false;
+            }
+
+            WriteObserver?.Invoke(WalWriteStage.AfterFlush);
+            _lastFlushTicks = Stopwatch.GetTimestamp();
             return;
         }
 
         if (_flushPolicy == FlushPolicy.Batch)
         {
-            if (_flushInterval <= TimeSpan.Zero)
+            var nowTimestamp = Stopwatch.GetTimestamp();
+            if (_flushInterval <= TimeSpan.Zero
+                || _lastFlushTicks == 0
+                || Stopwatch.GetElapsedTime(_lastFlushTicks, nowTimestamp) >= _flushInterval)
             {
-                return;
+                WriteObserver?.Invoke(WalWriteStage.BeforeFlush);
+                _stream.Flush(flushToDisk: _enableFsync);
+                _hasBufferedWrites = false;
+                WriteObserver?.Invoke(WalWriteStage.AfterFlush);
+                _lastFlushTicks = nowTimestamp;
+            }
+        }
+    }
+
+    private readonly struct NoOpVisitor : IWalEntryVisitor
+    {
+        public void Visit(in WalEntryHeader header, ReadOnlySpan<byte> payload, ReadOnlySpan<byte> integrityTag)
+        {
+        }
+    }
+
+    private readonly struct ListCollectorVisitor(List<WalEntry> results) : IWalEntryVisitor
+    {
+        public void Visit(in WalEntryHeader header, ReadOnlySpan<byte> payload, ReadOnlySpan<byte> integrityTag)
+        {
+            var payloadArray = payload.IsEmpty
+                ? ImmutableArray<byte>.Empty
+                : ImmutableCollectionsMarshal.AsImmutableArray(payload.ToArray());
+            var tagArray = integrityTag.IsEmpty
+                ? ImmutableArray<byte>.Empty
+                : ImmutableCollectionsMarshal.AsImmutableArray(integrityTag.ToArray());
+            results.Add(new WalEntry(header, payloadArray, tagArray));
+        }
+    }
+
+    private struct RetainedEntryStreamVisitor(FileStream output, byte[] buffer) : IWalEntryVisitor
+    {
+        private int _offset;
+
+        public void Visit(in WalEntryHeader header, ReadOnlySpan<byte> payload, ReadOnlySpan<byte> integrityTag)
+        {
+            var entrySize = WalConstants.EntryHeaderSize + payload.Length + integrityTag.Length;
+            if (_offset + entrySize > buffer.Length)
+            {
+                Flush();
             }
 
-            var nowTicks = DateTime.UtcNow.Ticks;
-            if (_lastFlushTicks == 0 || new TimeSpan(nowTicks - _lastFlushTicks) >= _flushInterval)
+            var dst = buffer.AsSpan(_offset, entrySize);
+            MemoryMarshal.Write(dst, in header);
+            if (!payload.IsEmpty)
             {
-                _stream.Flush(flushToDisk: _enableFsync);
-                _lastFlushTicks = nowTicks;
+                payload.CopyTo(dst.Slice(WalConstants.EntryHeaderSize, payload.Length));
+            }
+
+            if (!integrityTag.IsEmpty)
+            {
+                integrityTag.CopyTo(dst.Slice(WalConstants.EntryHeaderSize + payload.Length, integrityTag.Length));
+            }
+
+            _offset += entrySize;
+        }
+
+        public void Flush()
+        {
+            if (_offset > 0)
+            {
+                output.Write(buffer, 0, _offset);
+                _offset = 0;
             }
         }
     }
