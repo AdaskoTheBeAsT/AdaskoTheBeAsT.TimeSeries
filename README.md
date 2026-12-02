@@ -220,52 +220,80 @@ Benchmarks run on:
 - Writing **100K observations** takes only **~13ms** (~7.6 million obs/sec throughput)
 - Memory allocation is **constant** (~5 KB) regardless of batch size
 
-### End-to-End Store, WAL, Compaction & Recovery Benchmarks (.NET 11.0)
+### Performance Evolution: Baseline Through Every Optimization Stage
 
-Reproducible warmed `--baseline` benchmarks (`BenchmarkDotNet v0.16.0-preview.2`, `.NET 11.0.0`, `X64 RyuJIT x86-64-v3`, `DOTNET_TieredCompilation=0`, Windows 11, 13th Gen Intel Core i9-13980HX). All Tier 1 optimizations preserve 100% v1 binary format compatibility.
+Every optimization stage was validated independently with safety/crash tests and warmed `--baseline` benchmarks (`DOTNET_TieredCompilation=0`, 1 launch, 5 warmups, 15 measurement iterations, Windows 11, 13th Gen Intel Core i9-13980HX). All improvements keep **100% v1 binary format compatibility** and full durability/integrity guarantees.
 
-#### Store Queries, MemTable & Revisions
+#### Optimization Milestones
 
-| Benchmark | Dataset | Before Optimization | After Optimization | Speedup | Allocated |
-|-----------|---------|--------------------:|-------------------:|--------:|----------:|
-| `TimeSeriesStoreQuery.MemoryRange100` | 100K obs | 9.16 ms *(11.47 ms `01`)* | **182.0 ns** | **50,360x** *(63,035x)* | 2.69 MB -> **2.37 KB** |
-| `TimeSeriesStoreQuery.MemoryLatest` | 100K obs | 434.38 us *(565.65 us `01`)* | **25.9 ns** | **16,765x** *(21,831x)* | 391.44 KB -> **0 B** |
-| `TimeSeriesStoreQuery.MemoryRangeWide` | 100K obs | 74.10 ms *(98.85 ms `01`)* | **19.95 us** | **3,714x** *(4,955x)* | 4.53 MB -> **234.42 KB** |
-| `TimeSeriesStoreQuery.FileRange100` | 100K obs | 2.28 us *(143.52 us `01`)* | **152.8 ns** | **14.9x** *(939x)* | 14.70 KB -> **2.37 KB** |
-| `TimeSeriesStoreQuery.MemoryReads1000` | 100K obs | 151.3 ns | **27.0 ns** | **5.61x** | **0 B** |
-| `TimeSeriesStoreQuery.FileReads1000` | 100K obs | 42.8 ns *(147.41 us `01`)* | **27.9 ns** | **1.54x** *(5,291x)* | **0 B** |
-| `TimeSeriesStoreQuery.RetainedReaderReads1000` | 100K obs | 3.3 ns *(4.7 ns `01`)* | **3.3 ns** | 1.00x *(1.40x)* | **0 B** |
-| `MemTable.Insert1000` | 100K obs | 226.3 ns | **19.7 ns** | **11.5x** | 72 B -> **0 B** |
-| `MemTable.RandomReads1000` | 100K obs | 133.1 ns | **15.6 ns** | **8.54x** | **0 B** |
-| `MemTable.CreateSnapshot` | 100K obs | 1.72 ms | **854.20 us** | **2.02x** | 4.61 MB |
-| `StoreRevision.ReadHistory` (Persisted) | 1K revs | 18.70 us *(25.20 us `B4`)* | **1.81 us** | **10.3x** *(13.9x)* | 138.05 KB -> **42.02 KB** |
-| `StoreRevision.ReadHistory` (MemTable) | 1K revs | 25.35 us | **6.07 us** | **4.17x** | 96.06 KB -> **42.02 KB** |
+| Stage | Runtime | What Changed | Saved Evidence |
+|-------|---------|--------------|----------------|
+| **`01-baseline`** | .NET 10.0 | Original pre-optimization baseline (160 cases) | [`docs/performance-baseline-20261004.md`](docs/performance-baseline-20261004.md) · `optimization/01-baseline/` |
+| **`01c` Recovery** | .NET 10.0 | Crash-safe v1 compaction journal, recovery cutoff/floor, whole-file SHA-256 verification, durability barriers *(deliberate correctness-first cost before optimizing)* | [`docs/performance-recovery-20261004.md`](docs/performance-recovery-20261004.md) · `optimization/01c-recovery-correctness*` |
+| **`A2a` WAL Recovery** | .NET 10.0 | Strict fail-closed WAL validation, durable incomplete-tail repair, cached file length, reused CRC32 & fixed scratch buffers | [`docs/performance-wal-recovery-20261004.md`](docs/performance-wal-recovery-20261004.md) · `optimization/A2a-wal-recovery-final/` |
+| **`B2` Pooled Digest** | .NET 10.0 | Pooled whole-file SHA-256 streaming during compacted startup & compaction | `optimization/B2-pooled-digest-repeat/` |
+| **`B4a` Retained Readers** | .NET 10.0 | Coordinator-scoped retained `TimeSeriesReader` per persisted ATBT generation *(trades ~0.12 ms at small-store open for 2,300x faster point reads)* | [`docs/performance-readers-20261005.md`](docs/performance-readers-20261005.md) · `optimization/B4-retained-reader-repeat/` |
+| **`Part 1` (.NET 11.0)** | .NET 11.0 | Fixed all Part 1 correctness bugs (embargo/revision visibility, binary search bounds, WAL/compaction edge cases) on `.NET 11.0.0` | `correctness-check/20261202/results/` |
+| **`Part 2` Tier 1** | .NET 11.0 | Single-pass zero-alloc WAL scan/replay/truncation, single-pass streaming compaction + in-flight SHA-256, precomputed-midstate HMAC-SHA256, single-buffer batched WAL appends, dense+flat `MemTable`, interpolation + exponential search & zero-copy `GetRangeSpan` | `part2-tier1/20261202/results/` |
 
-#### WAL Writes, Recovery, Truncation, Compaction & Real NBP Data
+#### 1. WAL Recovery, Startup & Truncation (1,000,000 Records)
 
-| Benchmark | Scenario | Baseline (`01` / Pre-Opt) | After Optimization | Speedup | Allocated |
-|-----------|----------|--------------------------:|-------------------:|--------:|----------:|
-| `RealData.StoreBatch` (5,811 NBP rows) | WriteThrough | 993.02 ms *(1.27 s `01`)* | **975.05 us** (~6.0M obs/s) | **1,018x** *(1,303x)* | 590.23 KB -> **181.62 KB** |
-| `RealData.StoreBatch` (5,811 NBP rows) | Buffered | 37.89 ms *(41.99 ms `01`)* | **433.31 us** (~13.4M obs/s) | **87.4x** *(96.9x)* | 590.23 KB -> **181.62 KB** |
-| `RealData.WriterBatch` (5,811 NBP rows) | Buffered | 60.89 us *(72.30 us `01`)* | **54.41 us** (~106.8M obs/s) | **1.12x** *(1.33x)* | **0 B** |
-| `Wal.AppendValues100` | Buffered, No-HMAC | 6.69 us *(8.53 us `01`)* | **98.9 ns** (~10.1M ops/s) | **67.7x** *(86.3x)* | 32 B -> **0 B** |
-| `Wal.AppendValues100` | Buffered, HMAC-SHA256 | 9.33 us *(11.53 us `01`)* | **476.9 ns** (~2.1M ops/s) | **19.6x** *(24.2x)* | 322 B -> **0 B** |
-| `WalRecovery.RecoverStore` | 1M records, No-HMAC | 8.48 s (`01`) | **57.12 ms** (~17.5M rec/s) | **148.4x** | 64.07 MB (MemTable) |
-| `WalRecovery.OpenWal` | 1M records, No-HMAC | 3.81 s (`01`) | **29.57 ms** (~33.8M rec/s) | **129.0x** | **65.04 KB** |
-| `WalRecovery.RecoverStore` | 1M records, HMAC-SHA256 | 10.48 s (`01`) | **535.23 ms** | **19.6x** | 64.07 MB (MemTable) |
-| `WalRecovery.OpenWal` | 1M records, HMAC-SHA256 | 6.11 s (`01`) | **504.46 ms** | **12.1x** | **65.45 KB** |
-| `WalTruncation.TruncateKeep100` | 1M records | 3.22 s (`01`) | **35.16 ms** | **91.6x** | **65.12 KB** |
-| `Compaction.Compact100NewValues` | 10K persisted rows | 6.84 ms *(8.78 ms `01`)* | **4.76 ms** | **1.44x** *(1.84x)* | 4.64 MB -> **144.62 KB** |
-| `Compaction.Compact100NewValues` | 100K persisted rows | 27.63 ms *(29.24 ms `01`)* | **10.80 ms** | **2.56x** *(2.71x)* | 41.80 MB -> **144.62 KB** |
-| `Compaction.Compact100NewValues` | 1M persisted rows | 325.51 ms *(327.44 ms `01`)* | **66.62 ms** | **4.89x** *(4.92x)* | **381.51 MB -> 144.62 KB** |
-| `CompactedStoreRecovery` | 10K rows, HMAC-SHA256 | 702.20 us | **579.27 us** | **1.21x** | 141.61 KB -> **80.12 KB** |
-| `WriterGrowth.Append1000` | 100K obs, Grow=False | 42.86 us *(92.13 us `01`)* | **29.41 us** | **1.46x** *(3.13x)* | **0 B** |
+| Benchmark | `01-baseline` | `01c` Recovery | `A2a` WAL | `Part 2` (.NET 11) | Total Gain (`01` -> `Part 2`) |
+|-----------|--------------:|---------------:|----------:|-------------------:|------------------------------:|
+| `OpenWal` (1M, No-HMAC) | 3.81 s *(210.5 MB)* | 4.05 s *(210.5 MB)* | 297.02 ms *(187.6 MB)* | **29.57 ms** *(65.0 KB)* | **129.0x faster · 3,314x less alloc** |
+| `OpenWal` (1M, HMAC-SHA256) | 6.11 s *(591.9 MB)* | 4.93 s *(591.9 MB)* | 1.08 s *(569.0 MB)* | **504.46 ms** *(65.5 KB)* | **12.1x faster · 9,261x less alloc** |
+| `RecoverStore` (1M, No-HMAC) | 8.48 s *(489.6 MB)* | 8.62 s *(489.6 MB)* | 933.92 ms *(443.8 MB)* | **57.12 ms** *(64.1 MB)* | **148.4x faster · 7.6x less alloc** |
+| `RecoverStore` (1M, HMAC-SHA256) | 10.48 s *(1.22 GB)* | 15.01 s *(1.22 GB)* | 2.44 s *(1.18 GB)* | **535.23 ms** *(64.1 MB)* | **19.6x faster · 19.6x less alloc** |
+| `TruncateKeep100` (1M) | 3.22 s *(23.8 KB)* | 3.07 s *(28.9 KB)* | 225.50 ms *(26.6 KB)* | **35.16 ms** *(65.1 KB)* | **91.6x faster** |
 
-*`01` = original pre-optimization baseline (`BenchmarkDotNet.Artifacts/optimization/01-baseline`); `B4` = retained-reader checkpoint (`BenchmarkDotNet.Artifacts/optimization/B4-retained-reader-repeat`); full JSON/CSV/Markdown results are saved under `BenchmarkDotNet.Artifacts/part2-tier1/20261202/results/`.*
+#### 2. Compaction & Compacted Store Startup
 
-**What drove these gains (all v1-format compatible):**
+| Benchmark | `01-baseline` | `01c` Recovery | `B2` Digest | `B4a` Reader | `Part 1` (.NET 11) | `Part 2` (.NET 11) | Total Gain |
+|-----------|--------------:|---------------:|------------:|-------------:|-------------------:|-------------------:|-----------:|
+| `Compact100NewValues` (10K) | 8.78 ms *(4.62 MB)* | 14.62 ms *(4.64 MB)* | 13.56 ms *(4.64 MB)* | 10.02 ms *(4.64 MB)* | 6.84 ms *(4.64 MB)* | **4.76 ms** *(144.6 KB)* | **1.84x vs `01` · 3.07x vs `01c` · 33x less alloc** |
+| `Compact100NewValues` (100K) | 29.24 ms *(41.79 MB)* | 39.33 ms *(41.80 MB)* | 34.24 ms *(41.80 MB)* | 33.25 ms *(41.80 MB)* | 27.63 ms *(41.80 MB)* | **10.80 ms** *(144.6 KB)* | **2.71x vs `01` · 3.64x vs `01c` · 296x less alloc** |
+| `Compact100NewValues` (1M) | 327.44 ms *(381.5 MB)* | 389.80 ms *(381.5 MB)* | 328.18 ms *(381.5 MB)* | 341.99 ms *(381.5 MB)* | 325.51 ms *(381.5 MB)* | **66.62 ms** *(144.6 KB)* | **4.92x vs `01` · 5.85x vs `01c` · 2,701x less alloc** |
+| `RecoverCompacted` (10K, No-HMAC) | — | 1.28 ms *(65.7 KB)* | 406.14 us *(61.0 KB)* | 524.28 us *(61.8 KB)* | 556.73 us *(62.3 KB)* | **531.98 us** *(79.9 KB)* | **2.40x vs `01c`** *(retains reader)* |
+| `RecoverCompacted` (10K, HMAC) | — | 1.46 ms *(145.1 KB)* | 537.41 us *(140.4 KB)* | 670.67 us *(141.1 KB)* | 702.20 us *(141.6 KB)* | **579.27 us** *(80.1 KB)* | **2.52x vs `01c` · 1.8x less alloc** |
+| `RecoverCompacted` (1M, No-HMAC) | — | 40.44 ms *(65.9 KB)* | 20.25 ms *(61.1 KB)* | 20.92 ms *(61.8 KB)* | 20.14 ms *(62.3 KB)* | **19.56 ms** *(79.9 KB)* | **2.07x vs `01c`** |
+| `RecoverCompacted` (1M, HMAC) | — | 42.03 ms *(145.2 KB)* | 20.45 ms *(140.4 KB)* | 20.99 ms *(141.2 KB)* | 20.23 ms *(141.7 KB)* | **19.73 ms** *(80.2 KB)* | **2.13x vs `01c` · 1.8x less alloc** |
+
+*Note: `01c` added crash-safe compaction journaling and whole-file SHA-256 verification (introducing `CompactedStoreRecovery` and raising 1M compaction from 327 ms to 390 ms); `B2` halved compacted startup via pooled digest streaming; `B4a` added ~120 us to small-store startup to retain the mapped reader; `Part 2` replaced the full-file reload/sort/rewrite compaction pipeline with single-pass streaming merge + in-flight SHA-256, dropping 1M compaction to **66.62 ms** and constant **144.6 KB** allocation.*
+
+#### 3. Store Queries, MemTable & Revisions (100K Observations / 1K Revisions)
+
+| Benchmark | `01-baseline` *(or Pre-B4)* | `B4a` Reader | `Part 1` (.NET 11) | `Part 2` (.NET 11) | Total Gain |
+|-----------|----------------------------:|-------------:|-------------------:|-------------------:|-----------:|
+| `StoreQuery.FileReads1000` | 147.41 us *(728 B)* | 42.8 ns *(0 B)* | 42.8 ns *(0 B)* | **27.9 ns** *(0 B)* | **5,291x faster · 0 B alloc** |
+| `StoreQuery.FileRange100` | 143.52 us *(15.45 KB)* | 2.55 us *(14.70 KB)* | 2.28 us *(14.70 KB)* | **152.8 ns** *(2.37 KB)* | **939x faster · 6.5x less alloc** |
+| `StoreQuery.MemoryReads1000` | 146.3 ns *(0 B)* | 143.9 ns *(0 B)* | 151.3 ns *(0 B)* | **27.0 ns** *(0 B)* | **5.43x faster · 0 B alloc** |
+| `StoreQuery.MemoryRange100` | 11.47 ms *(2.69 MB)* | — | 9.16 ms *(2.69 MB)* | **182.0 ns** *(2.37 KB)* | **63,035x faster · 1,163x less alloc** |
+| `StoreQuery.MemoryRangeWide` | 98.85 ms *(4.60 MB)* | — | 74.10 ms *(4.53 MB)* | **19.95 us** *(234.4 KB)* | **4,955x faster · 20x less alloc** |
+| `StoreQuery.MemoryLatest` | 565.65 us *(391.4 KB)* | — | 434.38 us *(391.4 KB)* | **25.9 ns** *(0 B)* | **21,831x faster · 0 B alloc** |
+| `StoreQuery.RetainedReaderReads1000` | 4.7 ns *(0 B)* | 4.0 ns *(0 B)* | 3.3 ns *(0 B)* | **3.3 ns** *(0 B)* | **1.40x faster · 0 B alloc** |
+| `StoreRevision.ReadHistory` (Persisted, 1K) | 146.84 us *(138.8 KB, pre-B4)* | 25.20 us *(138.1 KB)* | 18.70 us *(138.1 KB)* | **1.81 us** *(42.0 KB)* | **81.1x vs pre-B4 · 3.3x less alloc** |
+| `StoreRevision.ReadHistory` (MemTable, 1K) | 37.16 us *(96.3 KB, pre-B4)* | 26.21 us *(96.1 KB)* | 25.35 us *(96.1 KB)* | **6.07 us** *(42.0 KB)* | **6.12x vs pre-B4 · 2.3x less alloc** |
+| `MemTable.Insert1000` | 247.2 ns *(72 B)* | — | 226.3 ns *(72 B)* | **19.7 ns** *(0 B)* | **12.5x faster · 0 B alloc** |
+| `MemTable.RandomReads1000` | 140.5 ns *(0 B)* | — | 133.1 ns *(0 B)* | **15.6 ns** *(0 B)* | **9.02x faster · 0 B alloc** |
+| `MemTable.CreateSnapshot` | 2.17 ms *(4.61 MB)* | — | 1.72 ms *(4.61 MB)* | **854.20 us** *(4.61 MB)* | **2.54x faster** |
+
+#### 4. WAL Writes, Real NBP Data Ingestion & Writer Growth
+
+| Benchmark | `01-baseline` | `A2a` WAL | `Part 1` (.NET 11) | `Part 2` (.NET 11) | Total Gain (`01` -> `Part 2`) |
+|-----------|--------------:|----------:|-------------------:|-------------------:|------------------------------:|
+| `Wal.AppendValues100` (Buffered, No-HMAC) | 8.53 us *(0 B)* | 7.76 us *(0 B)* | 6.69 us *(32 B)* | **98.9 ns** *(0 B, ~10.1M ops/s)* | **86.3x faster · 0 B alloc** |
+| `Wal.AppendValues100` (Buffered, HMAC) | 11.53 us *(290 B)* | 8.00 us *(290 B)* | 9.33 us *(322 B)* | **476.9 ns** *(0 B, ~2.1M ops/s)* | **24.2x faster · 0 B alloc** |
+| `RealData.StoreBatch` (5,811 NBP, Buffered) | 41.99 ms *(408.8 KB)* | — | 37.89 ms *(590.2 KB)* | **433.31 us** *(181.6 KB, ~13.4M obs/s)* | **96.9x faster · 2.3x less alloc** |
+| `RealData.StoreBatch` (5,811 NBP, WriteThrough) | 1.27 s *(408.8 KB)* | — | 993.02 ms *(590.2 KB)* | **975.05 us** *(181.6 KB, ~6.0M obs/s)* | **1,303x faster · 2.3x less alloc** |
+| `RealData.WriterBatch` (5,811 NBP, Buffered) | 72.30 us *(0 B)* | — | 60.89 us *(0 B)* | **54.41 us** *(0 B, ~106.8M obs/s)* | **1.33x faster · 0 B alloc** |
+| `WriterGrowth.Append1000` (100K, Grow=False) | 92.13 us *(0 B)* | — | 42.86 us *(0 B)* | **29.41 us** *(0 B)* | **3.13x faster · 0 B alloc** |
+| `WriterGrowth.Append1000` (1M, Grow=True) | 79.82 ms *(45.78 MB)* | — | 34.86 ms *(9.19 KB)* | **34.87 ms** *(9.13 KB)* | **2.29x faster · 5,134x less alloc** |
+
+*Every stage artifact is preserved under `BenchmarkDotNet.Artifacts/` (`optimization/*`, `correctness-check/20261202/`, `part2-tier1/20261202/`). In the final comparison, Part 2 beats `correctness-check/20261202` in **52/67** comparable cases, `01-baseline` in **62/64** cases, and `B4a` in **26/27** cases (0 regressions).*
+
+**What drove the Part 2 Tier 1 leap (all v1-format compatible):**
 - **Single-pass zero-alloc WAL scan/replay & streaming truncation**: 256 KiB pooled `RandomAccess.Read` with struct visitors (`ScanEntries<TVisitor>`) and deferred startup scan (`ScanAndRecover<TVisitor>`).
-- **Single-pass streaming compaction with in-flight SHA-256**: 256 KiB pooled `HashedBufferedWriter` computes `Crc64` and `SHA256` on the fly with zero seeks, cached persisted file digests, and `O(N + G)` revision merging, cutting 1M-row compaction allocation by **2,700x** (381.5 MB -> 144.6 KB).
+- **Single-pass streaming compaction with in-flight SHA-256**: 256 KiB pooled `HashedBufferedWriter` computes `Crc64` and `SHA256` on the fly with zero seeks, cached persisted file digests, and `O(N + G)` revision merging, cutting 1M-row compaction allocation by **2,701x** (381.5 MB -> 144.6 KB).
 - **Precomputed-midstate `HmacSha256BlockProtector`**: caches RFC 2104 `ipad`/`opad` SHA-256 midstates with zero-allocation managed SHA-256 compression (ARM64 intrinsics + scalar fast path) for records up to 1 KB.
 - **Single-buffer WAL append & batched writes**: contiguous `stackalloc` record encoding with reusable `Crc32`, 64 KiB buffered stream for non-`EveryWrite` policies, and batched `AppendValuesBatch`.
 - **Dense append array + flat inline-slot `MemTable`**: replaces `SortedDictionary`/`SortedSet` with contiguous `ValueSlot[]` + `Dictionary<int, ValueSlot>`, O(1) bounds/count tracking, and O(log M) range queries.
