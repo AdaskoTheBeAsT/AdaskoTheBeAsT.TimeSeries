@@ -309,6 +309,29 @@ Every optimization stage was validated independently with safety/crash tests and
 | **Compaction & Recovery** | ⭐⭐⭐⭐⭐ | 1M-row compaction in 66.6 ms (145 KB alloc), 1M-record WAL recovery in 57.1 ms |
 | **Memory Efficiency** | ⭐⭐⭐⭐⭐ | Zero-alloc hot paths and constant 145 KB compaction footprint |
 
+### How This Compares to Commercial & Specialized Databases
+
+Because **AdaskoTheBeAsT.TimeSeries** is an **in-process embedded storage engine** (not a networked database server), comparing it fairly with specialized or commercial time-series systems requires separating raw per-core storage speed from full database-server features.
+
+#### Where It Matches or Beats Specialized & Commercial Engines
+
+| Workload | AdaskoTheBeAsT.TimeSeries (`Part 2`, .NET 11) | Comparable Systems (Typical Published Ranges) | Context |
+|----------|-----------------------------------------------|-----------------------------------------------|---------|
+| **Point read (warmed mmap)** | **2.7–28 ns** *(0 B alloc)* | **kdb+ (in-process mmap)**, **LMDB**, **Chronicle Queue**: ~5–50 ns; networked TSDBs (QuestDB, ClickHouse, TimescaleDB, InfluxDB): ~50–500 us | In-process memory-mapped access avoids TCP/IPC, serialization, and SQL parsing overhead. |
+| **100-row range slice (100K obs)** | **152.8 ns** persisted / **182.0 ns** MemTable | **kdb+ / DuckDB / QuestDB** (in-process): hundreds of ns to a few us | Zero-copy `Span<ValueEntry>` with interpolation + exponential search operates at native cache speed. |
+| **Single-stream WAL / batch writes** | **10.1M ops/s** buffered WAL (0 B alloc), **13.4M obs/s** `StoreBatch` buffered, **6.0M obs/s** `StoreBatch` WriteThrough (5,811-row batch), **106.8M obs/s** direct `TimeSeriesWriter` | **Chronicle Queue** (~5–20M msgs/s buffered), **QuestDB** (~1–4M rows/s per ILP stream), **ClickHouse** (~1–10M rows/s bulk insert), **InfluxDB** (~500K–2M pts/s), **TimescaleDB** (~100K–500K rows/s) | Per-core single-series ingestion is in the top tier of specialized engines. `WriteThrough` amortizes one OS flush across a batch; single-row `fsync` on any system is hardware-bound (~30–200 us on NVMe). |
+| **WAL scan & crash recovery** | **33.8M rec/s** scan (`OpenWal`), **17.5M rec/s** full replay (57.1 ms for 1M records); **1.9M rec/s** with HMAC-SHA256 | **RocksDB / SQLite WAL / Chronicle**: ~1–15M records/s depending on record size & integrity checks | Every record is CRC32-verified (plus optional HMAC-SHA256) with single-pass pooled I/O. |
+| **1M-row compaction** | **66.6 ms** (~15M rows/s, ~540 MB/s output), **145 KB** heap alloc, with simultaneous CRC64 + SHA-256 | **RocksDB / LSM compaction**: hundreds of MB/s per thread (~10–20M small rows/s) | Streaming merge with in-flight hashing keeps GC pressure essentially flat. |
+| **Native bitemporal / embargo history** | Built-in `RevisionEntry` with release, revision, and embargo timestamps + O(log G) lookups | Commercial financial stores (**kdb+**, **ArcticDB**, **OneTick**); rarely native in generic TSDBs (InfluxDB, QuestDB, Prometheus) | First-class support for revised financial & macroeconomic series (e.g., NBP/ECB releases and embargoes). |
+
+#### Where Commercial & Specialized TSDBs Still Have Advantages (Honest Trade-Offs)
+
+- **On-disk compression**: ATBT v1 uses fixed-width uncompressed **36 bytes/observation** (12 B index + 24 B `DateTime` + 128-bit exact `decimal`). Columnar TSDBs (QuestDB, ClickHouse, InfluxDB, TimescaleDB, ArcticDB) compress 64-bit `double`/int64 streams with Delta-of-Delta / Gorilla / Chimp / Zstd to **~1.5–6 bytes/observation** (6x–20x smaller on disk, which matters strongly once datasets exceed RAM). Exact 128-bit `decimal` precision is an intentional trade-off for financial accuracy.
+- **Analytical query engine & SIMD**: Systems like kdb+, QuestDB, ClickHouse, and DuckDB execute SQL/q queries with SIMD-vectorized aggregations (VWAP, OHLC rollups, ASOF joins, window functions) across billions of rows and many columns. This library is a low-level single-series storage and serialization engine rather than a query engine.
+- **Multi-series partitioning & bounded compaction**: ATBT v1 stores one series per file and rewrites the persisted file on compaction (66 ms at 1M rows, scaling linearly with file size). Commercial TSDBs partition time into immutable segments so compaction stays bounded on 100M+ row histories (planned for opt-in segmented v2).
+- **Multi-writer concurrency & group commit**: `CompactionService` currently coordinates reads, writes, and compaction under a coarse lock without cross-thread WAL group commit. Commercial databases provide MVCC/lock-free concurrent readers, group-commit WALs, replication, tiered object storage, and clustering.
+- **Benchmark conditions**: All benchmarks above measure warmed OS page-cache performance on a single machine (standard for microbenchmarks and documented in `docs/performance-*.md`), not cold-disk or distributed multi-node throughput.
+
 ## File Format (ATBT)
 
 The library uses the **ATBT** (**A**dasko**T**he**B**eAsT **T**ime series) binary format - a purpose-built structure optimized for time series data with O(1) random access and O(log n) date-based queries.
