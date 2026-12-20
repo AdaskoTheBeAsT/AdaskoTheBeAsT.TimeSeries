@@ -85,6 +85,7 @@ public readonly struct AtbtHeader
     /// <summary>
     /// Initializes a new instance of the <see cref="AtbtHeader"/> struct.
     /// </summary>
+#pragma warning disable S107 // Fixed 64-byte blittable binary header initializes all layout fields directly.
     public AtbtHeader(
         AtbtFeatures flags,
         long metadataOffset,
@@ -135,6 +136,7 @@ public readonly struct AtbtHeader
         RevisionsOffset = revisionsOffset;
         CreatedTimestamp = createdTimestamp;
     }
+#pragma warning restore S107
 
     /// <summary>
     /// Validates the header magic number and version.

@@ -94,7 +94,9 @@ internal static class BenchmarkData
 
     internal static int[] LookupIndices(int count, int operations = 1000)
     {
+#pragma warning disable S2245 // Deterministic PRNG seed for reproducible non-cryptographic benchmark lookup indices.
         var random = new Random(1729);
+#pragma warning restore S2245
         return Enumerable.Range(0, operations).Select(_ => random.Next(count)).ToArray();
     }
 
@@ -125,7 +127,9 @@ internal static class BenchmarkData
             Require(json.RootElement.GetProperty("code").GetString() == "USD", "Unexpected fixture currency.");
             foreach (var rate in json.RootElement.GetProperty("rates").EnumerateArray())
             {
-                var date = DateTime.ParseExact(rate.GetProperty("effectiveDate").GetString()!,
+                var effectiveDate = rate.GetProperty("effectiveDate").GetString()
+                    ?? throw new InvalidDataException("Missing effectiveDate.");
+                var date = DateTime.ParseExact(effectiveDate,
                     "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal);
                 var value = rate.GetProperty("mid").GetDecimal();
                 Require(!values.TryGetValue(date, out var previous) || previous == value, "Conflicting fixture dates.");

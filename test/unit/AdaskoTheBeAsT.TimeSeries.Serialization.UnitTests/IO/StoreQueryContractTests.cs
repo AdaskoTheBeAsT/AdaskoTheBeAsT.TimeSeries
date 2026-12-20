@@ -33,7 +33,7 @@ public sealed class StoreQueryContractTests : IDisposable
         store.GetAll().Select(row => row.Value).Should().Equal(100m, 200m);
         store.Delete(0);
         store.TryGetValue(0, out _).Should().BeFalse();
-        store.GetFirst()!.Value.Value.Should().Be(100m);
+        store.GetFirst()?.Value.Should().Be(100m);
         store.GetRange(Epoch, Epoch.AddDays(2)).Select(row => row.Value).Should().Equal(100m, 200m, 300m);
     }
 
@@ -60,8 +60,8 @@ public sealed class StoreQueryContractTests : IDisposable
         store.Append(Epoch, 100m);
         store.Append(Epoch.AddDays(1), 200m);
         store.GetRange(Epoch.AddDays(1), Epoch.AddDays(2)).Select(row => row.Value).Should().Equal(200m, 300m);
-        store.GetFirst()!.Value.Value.Should().Be(300m);
-        store.GetLatest()!.Value.Value.Should().Be(200m);
+        store.GetFirst()?.Value.Should().Be(300m);
+        store.GetLatest()?.Value.Should().Be(200m);
         store.Flush();
         store.GetRange(Epoch.AddDays(1), Epoch.AddDays(2)).Select(row => row.Value).Should().Equal(200m);
         store.TryGetValue(0, out var value).Should().BeTrue();

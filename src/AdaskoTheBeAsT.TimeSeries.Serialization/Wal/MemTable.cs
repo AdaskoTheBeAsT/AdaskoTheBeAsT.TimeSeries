@@ -144,38 +144,15 @@ public sealed class MemTable : IDisposable
             var denseOffset = (uint)(observationIndex - _denseBaseIndex);
             if (_denseLength > 0 && denseOffset < (uint)_denseLength)
             {
-                ref var slot = ref _denseSlots[denseOffset];
-                if (slot.State != SlotDeleted)
+                if (TryMarkSlotDeleted(ref _denseSlots[denseOffset], observationIndex, alreadyExists: true))
                 {
-                    if (slot.State == SlotPresent)
-                    {
-                        Volatile.Write(ref _valueCount, _valueCount - 1);
-                        Volatile.Write(ref _entryCount, _entryCount - 1);
-                        Volatile.Write(ref _memoryUsage, _memoryUsage - ValueEntryMemoryBytes);
-                        OnValueRemoved(observationIndex);
-                    }
-
-                    slot = new ValueSlot { State = SlotDeleted };
                     _denseDeletedCount++;
-                    Volatile.Write(ref _deletedCount, _deletedCount + 1);
                 }
             }
             else
             {
                 ref var slot = ref CollectionsMarshal.GetValueRefOrAddDefault(_sparse, observationIndex, out var exists);
-                if (!exists || slot.State != SlotDeleted)
-                {
-                    if (exists && slot.State == SlotPresent)
-                    {
-                        Volatile.Write(ref _valueCount, _valueCount - 1);
-                        Volatile.Write(ref _entryCount, _entryCount - 1);
-                        Volatile.Write(ref _memoryUsage, _memoryUsage - ValueEntryMemoryBytes);
-                        OnValueRemoved(observationIndex);
-                    }
-
-                    slot = new ValueSlot { State = SlotDeleted };
-                    Volatile.Write(ref _deletedCount, _deletedCount + 1);
-                }
+                TryMarkSlotDeleted(ref slot, observationIndex, exists);
             }
 
             if (_revisions.Remove(observationIndex, out var removedBucket))
@@ -889,50 +866,11 @@ public sealed class MemTable : IDisposable
     internal List<(int Index, DateTime Date, decimal Value)> CollectNewEntriesAtOrAbove(int persistedCount)
     {
         var list = new List<(int Index, DateTime Date, decimal Value)>();
+        CollectDenseEntriesAtOrAbove(persistedCount, list);
+        var hadSparse = CollectSparseEntriesAtOrAbove(persistedCount, list);
+        var hadRevisionOnly = CollectRevisionOnlyEntriesAtOrAbove(persistedCount, list);
 
-        if (_denseLength > 0 && _denseBaseIndex + _denseLength > persistedCount)
-        {
-            var startOffset = Math.Max(0, persistedCount - _denseBaseIndex);
-            for (var i = startOffset; i < _denseLength; i++)
-            {
-                ref readonly var slot = ref _denseSlots[i];
-                if (slot.State == SlotPresent)
-                {
-                    list.Add((_denseBaseIndex + i, slot.Date, slot.Value));
-                }
-            }
-        }
-
-        var hadSparseOrRevisionOnly = false;
-        foreach (var (idx, slot) in _sparse)
-        {
-            if (idx >= persistedCount && slot.State == SlotPresent)
-            {
-                list.Add((idx, slot.Date, slot.Value));
-                hadSparseOrRevisionOnly = true;
-            }
-        }
-
-        // Preserve legacy support for revision-only indices >= persistedCount that have no Value entry.
-        if (_revisions.Count > 0)
-        {
-            foreach (var (idx, bucket) in _revisions)
-            {
-                if (idx >= persistedCount
-                    && (!TryLookupSlot(idx, out var slot) || slot.State == SlotEmpty))
-                {
-                    var sorted = bucket.ToSortedDescendingArray();
-                    var revisionDate = sorted.Length > 0
-                        ? new DateTime(sorted[0].ReleaseDateTicks, DateTimeKind.Utc)
-                        : DateTime.UtcNow;
-                    var revisionValue = sorted.Length > 0 ? sorted[0].Value : 0m;
-                    list.Add((idx, revisionDate, revisionValue));
-                    hadSparseOrRevisionOnly = true;
-                }
-            }
-        }
-
-        if (hadSparseOrRevisionOnly && list.Count > 1)
+        if ((hadSparse || hadRevisionOnly) && list.Count > 1)
         {
             list.Sort(static (a, b) => a.Index.CompareTo(b.Index));
         }
@@ -1418,6 +1356,88 @@ public sealed class MemTable : IDisposable
         return lo - 1;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryMarkSlotDeleted(ref ValueSlot slot, int observationIndex, bool alreadyExists)
+    {
+        if (alreadyExists && slot.State == SlotDeleted)
+        {
+            return false;
+        }
+
+        if (alreadyExists && slot.State == SlotPresent)
+        {
+            Volatile.Write(ref _valueCount, _valueCount - 1);
+            Volatile.Write(ref _entryCount, _entryCount - 1);
+            Volatile.Write(ref _memoryUsage, _memoryUsage - ValueEntryMemoryBytes);
+            OnValueRemoved(observationIndex);
+        }
+
+        slot = new ValueSlot { State = SlotDeleted };
+        Volatile.Write(ref _deletedCount, _deletedCount + 1);
+        return true;
+    }
+
+    private void CollectDenseEntriesAtOrAbove(int persistedCount, List<(int Index, DateTime Date, decimal Value)> list)
+    {
+        if (_denseLength <= 0 || _denseBaseIndex + _denseLength <= persistedCount)
+        {
+            return;
+        }
+
+        var startOffset = Math.Max(0, persistedCount - _denseBaseIndex);
+        for (var i = startOffset; i < _denseLength; i++)
+        {
+            ref readonly var slot = ref _denseSlots[i];
+            if (slot.State == SlotPresent)
+            {
+                list.Add((_denseBaseIndex + i, slot.Date, slot.Value));
+            }
+        }
+    }
+
+    private bool CollectSparseEntriesAtOrAbove(int persistedCount, List<(int Index, DateTime Date, decimal Value)> list)
+    {
+        var added = false;
+        foreach (var (idx, slot) in _sparse)
+        {
+            if (idx >= persistedCount && slot.State == SlotPresent)
+            {
+                list.Add((idx, slot.Date, slot.Value));
+                added = true;
+            }
+        }
+
+        return added;
+    }
+
+    private bool CollectRevisionOnlyEntriesAtOrAbove(int persistedCount, List<(int Index, DateTime Date, decimal Value)> list)
+    {
+        // Preserve legacy support for revision-only indices >= persistedCount that have no Value entry.
+        if (_revisions.Count == 0)
+        {
+            return false;
+        }
+
+        var added = false;
+        foreach (var (idx, bucket) in _revisions)
+        {
+            if (idx < persistedCount || (TryLookupSlot(idx, out var slot) && slot.State != SlotEmpty))
+            {
+                continue;
+            }
+
+            var sorted = bucket.ToSortedDescendingArray();
+            var revisionDate = sorted.Length > 0
+                ? new DateTime(sorted[0].ReleaseDateTicks, DateTimeKind.Utc)
+                : DateTime.UtcNow;
+            var revisionValue = sorted.Length > 0 ? sorted[0].Value : 0m;
+            list.Add((idx, revisionDate, revisionValue));
+            added = true;
+        }
+
+        return added;
+    }
+
     private void CollectSortedValuesInRangeIntoMap(
         long startTicks,
         long endTicks,
@@ -1430,21 +1450,7 @@ public sealed class MemTable : IDisposable
         }
 
         // Preserve ascending observation-index override order when sparse entries exist.
-        var sparseMatches = new List<(int Index, DateTime Date, decimal Value)>();
-        foreach (var (idx, slot) in _sparse)
-        {
-            if (slot.State == SlotPresent)
-            {
-                var ticks = slot.Date.Ticks;
-                if (ticks >= startTicks && ticks <= endTicks)
-                {
-                    sparseMatches.Add((idx, slot.Date, slot.Value));
-                }
-            }
-        }
-
-        sparseMatches.Sort(static (a, b) => a.Index.CompareTo(b.Index));
-
+        var sparseMatches = CollectSortedSparseMatchesInRange(startTicks, endTicks);
         var sp = 0;
         for (var i = 0; i < _denseLength; i++)
         {
@@ -1456,13 +1462,10 @@ public sealed class MemTable : IDisposable
             }
 
             ref readonly var slot = ref _denseSlots[i];
-            if (slot.State == SlotPresent)
+            var ticks = slot.Date.Ticks;
+            if (slot.State == SlotPresent && ticks >= startTicks && ticks <= endTicks)
             {
-                var ticks = slot.Date.Ticks;
-                if (ticks >= startTicks && ticks <= endTicks)
-                {
-                    byDate[ticks] = (slot.Date, slot.Value);
-                }
+                byDate[ticks] = (slot.Date, slot.Value);
             }
         }
 
@@ -1471,6 +1474,27 @@ public sealed class MemTable : IDisposable
             var item = sparseMatches[sp++];
             byDate[item.Date.Ticks] = (item.Date, item.Value);
         }
+    }
+
+    private List<(int Index, DateTime Date, decimal Value)> CollectSortedSparseMatchesInRange(long startTicks, long endTicks)
+    {
+        var sparseMatches = new List<(int Index, DateTime Date, decimal Value)>();
+        foreach (var (idx, slot) in _sparse)
+        {
+            if (slot.State != SlotPresent)
+            {
+                continue;
+            }
+
+            var ticks = slot.Date.Ticks;
+            if (ticks >= startTicks && ticks <= endTicks)
+            {
+                sparseMatches.Add((idx, slot.Date, slot.Value));
+            }
+        }
+
+        sparseMatches.Sort(static (a, b) => a.Index.CompareTo(b.Index));
+        return sparseMatches;
     }
 
     private void CollectDenseValuesInRangeIntoMap(

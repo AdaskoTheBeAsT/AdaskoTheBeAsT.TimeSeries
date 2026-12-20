@@ -99,7 +99,7 @@ function Assert-CheckpointSnapshot {
 
     foreach ($entry in $Snapshot.Manifest) {
         $file = Join-Path $Snapshot.Root $entry.path
-        if (!(Test-Path -LiteralPath $file) -or
+        if (-not (Test-Path -LiteralPath $file) -or
             (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $entry.sha256) {
             throw "Frozen input changed: $($entry.path)"
         }
@@ -112,7 +112,7 @@ function Assert-CheckpointSnapshot {
         $relative = [IO.Path]::GetRelativePath($Snapshot.Root, $file.FullName).Replace('\', '/')
         if ($relative -match '(^|/)(bin|obj|BenchmarkDotNet.Artifacts|TestResults)/' -or
             $relative -match '(^|/)packages\.lock\.json$') { continue }
-        if ($relative -match $extensions -and !$expected.ContainsKey($relative)) {
+        if ($relative -match $extensions -and -not $expected.ContainsKey($relative)) {
             throw "Unexpected frozen build input: $relative"
         }
     }
@@ -126,7 +126,7 @@ function Get-CheckpointDependencies {
             $directory = Split-Path (Join-Path $Snapshot.Root $entry.path)
             $lock = Join-Path $directory 'packages.lock.json'
             $assets = Join-Path $directory 'obj/project.assets.json'
-            if (!(Test-Path -LiteralPath $lock) -or !(Test-Path -LiteralPath $assets)) {
+            if (-not (Test-Path -LiteralPath $lock) -or -not (Test-Path -LiteralPath $assets)) {
                 throw "Resolved dependencies missing for $($entry.path)."
             }
             $data = Get-Content -LiteralPath $assets -Raw | ConvertFrom-Json
@@ -175,9 +175,9 @@ function Assert-CheckpointDependencies {
     # BDN overrides ArtifactsPath. Check those restores too, not only root obj/.
     foreach ($file in Get-ChildItem -LiteralPath $Snapshot.Root -Filter 'project.assets.json' -File -Recurse) {
         $assets = Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json
-        if (!$assets.PSObject.Properties['project']) { continue }
+        if (-not $assets.PSObject.Properties['project']) { continue }
         $project = [IO.Path]::GetRelativePath($Snapshot.Root, $assets.project.restore.projectPath).Replace('\', '/')
-        if (!$expected.ContainsKey($project)) { continue }
+        if (-not $expected.ContainsKey($project)) { continue }
         $packages = @(
             foreach ($property in $assets.libraries.PSObject.Properties | Sort-Object Name) {
                 if ($property.Value.type -eq 'package') {

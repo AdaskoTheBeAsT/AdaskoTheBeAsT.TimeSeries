@@ -8,9 +8,11 @@ namespace AdaskoTheBeAsT.TimeSeries.Serialization.PerformanceTests;
 [BenchmarkCategory("Baseline")]
 public class TimeSeriesStoreBenchmarks : BenchmarkFixture
 {
-    private BenchmarkDirectory _directory = null!;
-    private TimeSeriesStore _store = null!;
-    private (DateTime Date, decimal Value)[] _append = null!;
+#pragma warning disable CS8618 // Initialized in [GlobalSetup] / [IterationSetup]
+    private BenchmarkDirectory _directory;
+    private TimeSeriesStore _store;
+#pragma warning restore CS8618
+    private (DateTime Date, decimal Value)[] _append = [];
 
     [Params(1000, 10000, 100000)]
     public int ObservationCount { get; set; }
@@ -80,11 +82,13 @@ public class TimeSeriesStoreBenchmarks : BenchmarkFixture
 [BenchmarkCategory("Baseline")]
 public class TimeSeriesStoreQueryBenchmarks : BenchmarkFixture
 {
-    private BenchmarkDirectory _directory = null!;
-    private TimeSeriesStore _memoryStore = null!;
-    private TimeSeriesStore _fileStore = null!;
-    private TimeSeriesReader _reader = null!;
-    private int[] _indices = null!;
+#pragma warning disable CS8618 // Initialized in [GlobalSetup]
+    private BenchmarkDirectory _directory;
+    private TimeSeriesStore _memoryStore;
+    private TimeSeriesStore _fileStore;
+    private TimeSeriesReader _reader;
+#pragma warning restore CS8618
+    private int[] _indices = [];
 
     [Params(1000, 10000, 100000)]
     public int ObservationCount { get; set; }

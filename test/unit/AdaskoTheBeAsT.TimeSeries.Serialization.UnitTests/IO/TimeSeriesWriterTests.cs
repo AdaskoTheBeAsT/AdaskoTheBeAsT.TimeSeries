@@ -54,7 +54,9 @@ public sealed class TimeSeriesWriterTests : IDisposable
     public void Constructor_WithNullPath_ShouldThrowArgumentException()
     {
         // Act
-        var act = () => new TimeSeriesWriter(null!, createNew: true);
+#pragma warning disable CS8625 // Intentionally passing null to verify ArgumentException.
+        var act = () => new TimeSeriesWriter(null, createNew: true);
+#pragma warning restore CS8625
 
         // Assert
         act.Should().Throw<ArgumentException>();
@@ -116,7 +118,7 @@ public sealed class TimeSeriesWriterTests : IDisposable
         using var source = new MemoryMappedByteSource(filePath);
         using var reader = new TimeSeriesReader(source);
         reader.ObservationCount.Should().Be(1);
-        reader.GetLatest()!.Value.Value.Should().Be(1m);
+        reader.GetLatest()?.Value.Should().Be(1m);
     }
 
     [Fact]
@@ -221,7 +223,9 @@ public sealed class TimeSeriesWriterTests : IDisposable
 
         // Act
         using var writer = new TimeSeriesWriter(filePath, createNew: true);
-        var act = () => writer.AppendBatch((IEnumerable<(DateTime, decimal)>)null!);
+#pragma warning disable CS8600, CS8625 // Intentionally passing null to verify ArgumentNullException.
+        var act = () => writer.AppendBatch((IEnumerable<(DateTime, decimal)>)null);
+#pragma warning restore CS8600, CS8625
 
         // Assert
         act.Should().Throw<ArgumentNullException>();
@@ -237,10 +241,10 @@ public sealed class TimeSeriesWriterTests : IDisposable
 #pragma warning restore CA2000 // Dispose objects before losing scope
         var action = () =>
         {
-#pragma warning disable IDISP016, IDISP017 // Don't use disposed instance
+#pragma warning disable IDISP016, IDISP017, S3966 // Intentionally testing idempotent Dispose().
             writer.Dispose();
             writer.Dispose();
-#pragma warning restore IDISP016,IDISP017 // Don't use disposed instance
+#pragma warning restore IDISP016, IDISP017, S3966
         };
 
         // Act & Assert - Should not throw

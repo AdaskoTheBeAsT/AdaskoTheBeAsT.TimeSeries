@@ -6,6 +6,7 @@ namespace AdaskoTheBeAsT.TimeSeries.Serialization;
 /// <summary>
 /// Byte source that pins an in-memory buffer (e.g., MDBX value) to expose a stable pointer.
 /// </summary>
+#pragma warning disable S6640 // Pinned memory source exposes raw pointer from MemoryHandle for zero-copy reads.
 public sealed unsafe class PinnedMemoryByteSource : IAtbtByteSource
 {
     private readonly ReadOnlyMemory<byte> _memory;

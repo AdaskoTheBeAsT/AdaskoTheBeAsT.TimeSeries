@@ -9,6 +9,8 @@ namespace AdaskoTheBeAsT.TimeSeries.Serialization.UnitTests.Wal;
 #pragma warning disable SCS0018, SEC0116 // Tests own every path in their isolated temporary directory.
 public sealed class CompactionRecoveryTests : IDisposable
 {
+    private const string AtbtExtension = ".atbt";
+
     private readonly string _directory = Path.Combine(Path.GetTempPath(), nameof(CompactionRecoveryTests), Guid.NewGuid().ToString("N"));
 
     public CompactionRecoveryTests()
@@ -207,7 +209,7 @@ public sealed class CompactionRecoveryTests : IDisposable
             reader.GetAt(0).Value.Should().Be(100m);
             reader.GetRevisions(date).Should().ContainSingle().Which.Value.Should().Be(150m);
             File.Exists(path + ".compaction").Should().BeTrue();
-            File.Exists(path + ".atbt").Should().BeFalse();
+            File.Exists(path + AtbtExtension).Should().BeFalse();
             observed = true;
         };
         service.ForceCompaction();
@@ -216,7 +218,7 @@ public sealed class CompactionRecoveryTests : IDisposable
 
     [Theory]
     [InlineData(".compaction")]
-    [InlineData(".atbt")]
+    [InlineData(AtbtExtension)]
     public void MissingGenerationFileAfterCleanup_ShouldFailClosed(string extension)
     {
         var path = Path.Combine(_directory, "missing");
@@ -233,9 +235,9 @@ public sealed class CompactionRecoveryTests : IDisposable
     {
         var path = Path.Combine(_directory, "mismatch");
         PublishOne(path, CreateOptions());
-        var content = File.ReadAllBytes(path + ".atbt");
+        var content = File.ReadAllBytes(path + AtbtExtension);
         content[^1] ^= 0x40;
-        File.WriteAllBytes(path + ".atbt", content);
+        File.WriteAllBytes(path + AtbtExtension, content);
         Assert.Throws<InvalidDataException>(() =>
         {
             using var service = new CompactionService(path, CreateOptions());
@@ -274,7 +276,7 @@ public sealed class CompactionRecoveryTests : IDisposable
         using (var service = new CompactionService(path, options))
         {
             service.Delete(0);
-            using var source = new MemoryMappedByteSource(path + ".atbt");
+            using var source = new MemoryMappedByteSource(path + AtbtExtension);
             var flush = service.ForceCompaction;
             flush.Should().Throw<IOException>();
             Assert.Throws<InvalidOperationException>(() => service.TryGetLatestValue(0, out _));

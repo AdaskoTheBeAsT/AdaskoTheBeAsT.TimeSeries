@@ -6,6 +6,7 @@ namespace AdaskoTheBeAsT.TimeSeries.Serialization;
 /// Provides raw byte access to an ATBT payload.
 /// Implementations must return a stable pointer for the lifetime between acquire and release.
 /// </summary>
+#pragma warning disable S6640 // Zero-copy ATBT views require a stable raw pointer contract.
 public unsafe interface IAtbtByteSource : IDisposable
 {
     /// <summary>

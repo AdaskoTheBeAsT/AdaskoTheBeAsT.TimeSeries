@@ -12,9 +12,10 @@ namespace AdaskoTheBeAsT.TimeSeries.Serialization.PerformanceTests;
 [RankColumn]
 public class CoreStructuresBenchmarks
 {
-    private ValueEntry[] _valueEntries = null!;
-    private IndexEntry[] _indexEntries = null!;
-    private byte[] _revisionBuffer = null!;
+    private ValueEntry[] _valueEntries = [];
+    private IndexEntry[] _indexEntries = [];
+    private byte[] _revisionBuffer = [];
+    private ValueEntry _equalValueEntry;
     private RevisionEntry _revisionEntry;
 
     [GlobalSetup]
@@ -25,6 +26,7 @@ public class CoreStructuresBenchmarks
         _valueEntries = Enumerable.Range(0, 10000)
             .Select(i => new ValueEntry(baseDate.AddDays(i), i * 100.5m))
             .ToArray();
+        _equalValueEntry = _valueEntries[100];
 
         _indexEntries = Enumerable.Range(0, 10000)
             .Select(i => new IndexEntry(baseDate.AddDays(i), i * 24))
@@ -62,7 +64,7 @@ public class CoreStructuresBenchmarks
     [Benchmark]
     public bool CompareValueEntries()
     {
-        return _valueEntries[100] == _valueEntries[100];
+        return _valueEntries[100] == _equalValueEntry;
     }
 
     [Benchmark]
@@ -102,6 +104,7 @@ public class CoreStructuresBenchmarks
             123456.789m);
     }
 
+#pragma warning disable S6640 // Benchmarks intentionally measure raw-pointer RevisionEntrySerializer overloads.
     [Benchmark]
     public unsafe int WriteRevisionEntry()
     {
@@ -121,6 +124,7 @@ public class CoreStructuresBenchmarks
             return RevisionEntrySerializer.Read(ptr);
         }
     }
+#pragma warning restore S6640
 
     [Benchmark]
     public int WriteRevisionEntrySpan()

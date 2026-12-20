@@ -24,46 +24,7 @@ internal static class BaselineValidation
         {
             foreach (var benchmark in type.GetMethods().Where(m => m.GetCustomAttribute<BenchmarkAttribute>() != null))
             {
-                var instance = Activator.CreateInstance(type)!;
-                foreach (var property in type.GetProperties())
-                {
-                    var parameters = property.GetCustomAttribute<ParamsAttribute>();
-                    if (parameters != null)
-                    {
-                        property.SetValue(instance, parameters.Values[0]);
-                    }
-                }
-
-                // A multi-worker immutable case also verifies the persistent-worker lifecycle.
-                if (instance is ConcurrentMemTableBenchmarks concurrent)
-                {
-                    concurrent.WorkerCount = 4;
-                    concurrent.Immutable = true;
-                }
-
-                RunLifecycle<GlobalSetupAttribute>(instance, benchmark.Name);
-                try
-                {
-                    for (var iteration = 0; iteration < 2; iteration++)
-                    {
-                        RunLifecycle<IterationSetupAttribute>(instance, benchmark.Name);
-                        try
-                        {
-                            var result = benchmark.Invoke(instance, null);
-                            CheckResult(instance, benchmark.Name, result);
-                        }
-                        finally
-                        {
-                            RunLifecycle<IterationCleanupAttribute>(instance, benchmark.Name);
-                        }
-                    }
-                }
-                finally
-                {
-                    RunLifecycle<GlobalCleanupAttribute>(instance, benchmark.Name);
-                }
-
-                Console.WriteLine($"PASS {type.Name}.{benchmark.Name} (two independent iterations)");
+                ValidateBenchmarkMethod(type, benchmark);
                 count++;
             }
         }
@@ -72,6 +33,51 @@ internal static class BaselineValidation
         Console.WriteLine($"Validated {count} benchmark lifecycles; NBP rows={data.Length}, dates={data[0].Date:yyyy-MM-dd}..{data[^1].Date:yyyy-MM-dd}.");
         ReportCorrectnessBlockers();
         ValidateInterruptedPublication();
+    }
+
+    private static void ValidateBenchmarkMethod(Type type, MethodInfo benchmark)
+    {
+        var instance = Activator.CreateInstance(type)
+            ?? throw new InvalidOperationException($"Failed to create benchmark instance for {type.Name}.");
+        foreach (var property in type.GetProperties())
+        {
+            var parameters = property.GetCustomAttribute<ParamsAttribute>();
+            if (parameters != null)
+            {
+                property.SetValue(instance, parameters.Values[0]);
+            }
+        }
+
+        // A multi-worker immutable case also verifies the persistent-worker lifecycle.
+        if (instance is ConcurrentMemTableBenchmarks concurrent)
+        {
+            concurrent.WorkerCount = 4;
+            concurrent.Immutable = true;
+        }
+
+        RunLifecycle<GlobalSetupAttribute>(instance, benchmark.Name);
+        try
+        {
+            for (var iteration = 0; iteration < 2; iteration++)
+            {
+                RunLifecycle<IterationSetupAttribute>(instance, benchmark.Name);
+                try
+                {
+                    var result = benchmark.Invoke(instance, null);
+                    CheckResult(instance, benchmark.Name, result);
+                }
+                finally
+                {
+                    RunLifecycle<IterationCleanupAttribute>(instance, benchmark.Name);
+                }
+            }
+        }
+        finally
+        {
+            RunLifecycle<GlobalCleanupAttribute>(instance, benchmark.Name);
+        }
+
+        Console.WriteLine($"PASS {type.Name}.{benchmark.Name} (two independent iterations)");
     }
 
     private static void RunLifecycle<T>(object instance, string target) where T : Attribute

@@ -8,8 +8,10 @@ namespace AdaskoTheBeAsT.TimeSeries.Serialization.PerformanceTests;
 [BenchmarkCategory("Baseline")]
 public class WalBenchmarks : BenchmarkFixture
 {
-    private BenchmarkDirectory _directory = null!;
-    private WalFile _wal = null!;
+#pragma warning disable CS8618 // Initialized in [GlobalSetup] / [IterationSetup]
+    private BenchmarkDirectory _directory;
+    private WalFile _wal;
+#pragma warning restore CS8618
 
     [Params(BenchmarkDurability.Buffered, BenchmarkDurability.Fsync, BenchmarkDurability.WriteThrough)]
     public BenchmarkDurability Durability { get; set; }
@@ -74,7 +76,9 @@ public class WalBenchmarks : BenchmarkFixture
 [BenchmarkCategory("Baseline")]
 public class WalRecoveryBenchmarks : BenchmarkFixture
 {
-    private BenchmarkDirectory _directory = null!;
+#pragma warning disable CS8618 // Initialized in [GlobalSetup]
+    private BenchmarkDirectory _directory;
+#pragma warning restore CS8618
 
     [Params(10000, 100000, 1000000)]
     public int RecordCount { get; set; }
@@ -131,8 +135,10 @@ public class WalRecoveryBenchmarks : BenchmarkFixture
 [BenchmarkCategory("Baseline")]
 public class WalTruncationBenchmarks : BenchmarkFixture
 {
-    private BenchmarkDirectory _directory = null!;
-    private WalFile _wal = null!;
+#pragma warning disable CS8618 // Initialized in [GlobalSetup] / [IterationSetup]
+    private BenchmarkDirectory _directory;
+    private WalFile _wal;
+#pragma warning restore CS8618
 
     [Params(10000, 100000, 1000000)]
     public int RecordCount { get; set; }

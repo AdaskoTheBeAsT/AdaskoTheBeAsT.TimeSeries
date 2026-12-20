@@ -8,9 +8,11 @@ namespace AdaskoTheBeAsT.TimeSeries.Serialization.PerformanceTests;
 [BenchmarkCategory("Baseline")]
 public class StoreRevisionBenchmarks : BenchmarkFixture
 {
-    private BenchmarkDirectory _directory = null!;
-    private TimeSeriesStore _store = null!;
-    private RevisionEntry[] _history = null!;
+#pragma warning disable CS8618 // Initialized in [GlobalSetup] / [IterationSetup]
+    private BenchmarkDirectory _directory;
+    private TimeSeriesStore _store;
+#pragma warning restore CS8618
+    private RevisionEntry[] _history = [];
 
     [Params(10, 100, 1000)]
     public int RevisionCount { get; set; }

@@ -16,7 +16,7 @@ git -C $repository add -- global.json src/Test.cs
 if ($LASTEXITCODE -ne 0) { throw 'Test input staging failed.' }
 $snapshot = New-CheckpointSnapshot $repository (Join-Path $root 'frozen') (Join-Path $root 'records')
 Assert-CheckpointSnapshot $snapshot
-if (!(Test-Path -LiteralPath "$($snapshot.Root)/Content/fixture.json") -or
+if (-not (Test-Path -LiteralPath "$($snapshot.Root)/Content/fixture.json") -or
     (Test-Path -LiteralPath "$($snapshot.Root)/Content/private-note.md")) {
     throw 'Fixture selection failed.'
 }

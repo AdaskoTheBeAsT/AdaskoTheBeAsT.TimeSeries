@@ -18,7 +18,7 @@ $run = if ($AnalyzeRun) { [IO.Path]::GetFullPath($AnalyzeRun) } else {
 $baseline = if ($BaselineSummary) { [IO.Path]::GetFullPath($BaselineSummary) } else {
     Join-Path $sourceRepo 'BenchmarkDotNet.Artifacts/optimization/01-baseline/20261004-161100/summary.json'
 }
-if (!$AnalyzeRun) { New-Item -ItemType Directory -Path $run | Out-Null }
+if (-not $AnalyzeRun) { New-Item -ItemType Directory -Path $run | Out-Null }
 $previousLocation = Get-Location
 $previousDiagnostics = $env:ATBT_BASELINE_DIAGNOSTICS
 $snapshot = $null
@@ -78,7 +78,7 @@ function Read-SummaryMap([string]$Path) {
 try {
     $baselineMap = Read-SummaryMap $baseline
     $previousMap = if ($PreviousSummary) { Read-SummaryMap $PreviousSummary } else { $baselineMap }
-    if (!$AnalyzeRun) {
+    if (-not $AnalyzeRun) {
         Set-Phase 'metadata'
         dotnet --info *> (Join-Path $run 'dotnet-info.txt')
         powercfg /getactivescheme *> (Join-Path $run 'power-plan.txt')
@@ -100,7 +100,7 @@ try {
         }
         Invoke-Logged 'build' @('build', $perf, '-c', 'Release', '-p:RestoreLockedMode=true', '--verbosity', 'minimal')
         Invoke-Logged 'lifecycle' @('run', '-c', 'Release', '--no-build', '--no-restore', '--project', $perf, '--', '--validate-baseline')
-        if ($Persistence -and !$SkipCrashValidation) {
+        if ($Persistence -and -not $SkipCrashValidation) {
             Invoke-Logged 'crashes' @('run', '-c', 'Release', '--no-build', '--no-restore', '--project', $perf, '--', '--validate-crashes')
         }
         $selection = @('--anyCategories', 'Baseline', '--filter') + $Filters
@@ -143,7 +143,7 @@ try {
                 $actual = @($benchmark.Measurements | Where-Object {
                     $_.IterationMode -eq 'Workload' -and $_.IterationStage -eq 'Actual'
                 })
-                if (!$stats -or $stats.Mean -le 0 -or $actual.Count -ne 15 -or
+                if (-not $stats -or $stats.Mean -le 0 -or $actual.Count -ne 15 -or
                     $benchmark.DisplayInfo -notmatch 'DOTNET_TieredCompilation=0') {
                     throw "Invalid full measurements: $($benchmark.FullName)."
                 }

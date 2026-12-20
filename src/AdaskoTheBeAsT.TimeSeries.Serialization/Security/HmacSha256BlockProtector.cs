@@ -319,6 +319,7 @@ public sealed class HmacSha256BlockProtector : IBlockProtector
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+#pragma warning disable S107 // ARM64 SHA-256 SIMD quarter-round keeps Vector128 registers and constant-folded round parameters inline.
     private static void Arm64QuarterRound(
         ref Vector128<uint> abcd,
         ref Vector128<uint> efgh,
@@ -339,6 +340,7 @@ public sealed class HmacSha256BlockProtector : IBlockProtector
             currentMsg = Sha256.ScheduleUpdate1(Sha256.ScheduleUpdate0(currentMsg, nextMsg1), nextMsg2, nextMsg3);
         }
     }
+#pragma warning restore S107
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Vector128<uint> LoadBigEndianVector128(ReadOnlySpan<byte> bytes)

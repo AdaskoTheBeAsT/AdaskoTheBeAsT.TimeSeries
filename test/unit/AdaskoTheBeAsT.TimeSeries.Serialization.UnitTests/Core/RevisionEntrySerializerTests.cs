@@ -4,6 +4,7 @@ using Xunit;
 
 namespace AdaskoTheBeAsT.TimeSeries.Serialization.UnitTests;
 
+#pragma warning disable S6640 // Tests intentionally exercise the binary serializer's raw-pointer API.
 public class RevisionEntrySerializerTests
 {
     [Fact]

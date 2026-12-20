@@ -7,10 +7,12 @@ namespace AdaskoTheBeAsT.TimeSeries.Serialization.PerformanceTests;
 [BenchmarkCategory("Baseline")]
 public class RealDataBenchmarks : BenchmarkFixture
 {
-    private BenchmarkDirectory _directory = null!;
-    private (DateTime Date, decimal Value)[] _data = null!;
-    private TimeSeriesStore _store = null!;
-    private TimeSeriesWriter _writer = null!;
+#pragma warning disable CS8618 // Initialized in [IterationSetup]
+    private BenchmarkDirectory _directory;
+    private TimeSeriesStore _store;
+    private TimeSeriesWriter _writer;
+#pragma warning restore CS8618
+    private (DateTime Date, decimal Value)[] _data = [];
     private int _counter;
 
     [Params(BenchmarkDurability.Buffered, BenchmarkDurability.WriteThrough)]

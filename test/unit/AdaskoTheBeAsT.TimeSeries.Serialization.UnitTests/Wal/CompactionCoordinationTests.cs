@@ -41,8 +41,8 @@ public sealed class CompactionCoordinationTests : IDisposable
             Action[] operations =
             [
                 () => store.ObservationCount.Should().BeInRange(2, 3),
-                () => store.GetFirst()!.Value.Value.Should().Be(200m),
-                () => store.GetLatest()!.Value.Value.Should().BeOneOf(300m, 400m),
+                () => store.GetFirst()?.Value.Should().Be(200m),
+                () => store.GetLatest()?.Value.Should().BeOneOf(300m, 400m),
                 () => store.GetRange(date, date.AddDays(3))[0].Value.Should().Be(200m),
                 () => store.GetAll()[0].Value.Should().Be(200m),
                 () =>

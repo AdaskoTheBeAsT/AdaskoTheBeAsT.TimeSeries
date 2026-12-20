@@ -236,29 +236,22 @@ public sealed class TimeSeriesWriter : IDisposable
 
         try
         {
-            unsafe
+            ref var vRef = ref MemoryMarshal.GetArrayDataReference(valueBuffer);
+            ref var iRef = ref MemoryMarshal.GetArrayDataReference(indexBuffer);
+            var valueByteOffset = 0;
+            var indexByteOffset = 0;
+
+            for (var i = 0; i < observations.Length; i++)
             {
-                fixed (byte* vPtr = valueBuffer)
-                {
-                    fixed (byte* iPtr = indexBuffer)
-                    {
-                        var vp = vPtr;
-                        var ip = iPtr;
+                var (date, value) = observations[i];
 
-                        for (var i = 0; i < observations.Length; i++)
-                        {
-                            var (date, value) = observations[i];
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref vRef, valueByteOffset), new ValueEntry(date, value));
+                valueByteOffset += AtbtConstants.ValueEntrySize;
 
-                            *(long*)vp = date.Ticks;
-                            *(decimal*)(vp + 8) = value;
-                            vp += AtbtConstants.ValueEntrySize;
-
-                            *(long*)ip = date.Ticks;
-                            *(int*)(ip + 8) = checked((int)((_currentObservationCount + i) * AtbtConstants.ValueEntrySize));
-                            ip += AtbtConstants.IndexEntrySize;
-                        }
-                    }
-                }
+                Unsafe.WriteUnaligned(
+                    ref Unsafe.Add(ref iRef, indexByteOffset),
+                    new IndexEntry(date, checked((int)((_currentObservationCount + i) * AtbtConstants.ValueEntrySize))));
+                indexByteOffset += AtbtConstants.IndexEntrySize;
             }
 
             _stream.Position = startValueOffset;
@@ -310,18 +303,16 @@ public sealed class TimeSeriesWriter : IDisposable
 
         try
         {
-            unsafe
+            ref var iRef = ref MemoryMarshal.GetArrayDataReference(indexBuffer);
+            var indexByteOffset = 0;
+            for (var i = 0; i < observations.Length; i++)
             {
-                fixed (byte* iPtr = indexBuffer)
-                {
-                    var ip = iPtr;
-                    for (var i = 0; i < observations.Length; i++)
-                    {
-                        *(long*)ip = observations[i].DateTicks;
-                        *(int*)(ip + 8) = checked((int)((_currentObservationCount + i) * AtbtConstants.ValueEntrySize));
-                        ip += AtbtConstants.IndexEntrySize;
-                    }
-                }
+                Unsafe.WriteUnaligned(
+                    ref Unsafe.Add(ref iRef, indexByteOffset),
+                    new IndexEntry(
+                        observations[i].DateTicks,
+                        checked((int)((_currentObservationCount + i) * AtbtConstants.ValueEntrySize))));
+                indexByteOffset += AtbtConstants.IndexEntrySize;
             }
 
             _stream.Position = startValueOffset;
@@ -423,7 +414,7 @@ public sealed class TimeSeriesWriter : IDisposable
         }
     }
 
-    private static unsafe void WriteFooter(
+    private static void WriteFooter(
         Stream stream,
         in AtbtHeader header,
         long observationCount,
@@ -434,14 +425,8 @@ public sealed class TimeSeriesWriter : IDisposable
         MemoryMarshal.Write(headerBytes, in header);
         var headerChecksum = Crc32.HashToUInt32(headerBytes);
 
-        fixed (byte* ptr = footerBuffer)
-        {
-            *(long*)ptr = observationCount;
-            *(long*)(ptr + 8) = DateTime.UtcNow.Ticks;
-            *(ulong*)(ptr + 16) = dataChecksum;
-            *(uint*)(ptr + 24) = headerChecksum;
-            *(uint*)(ptr + 28) = AtbtConstants.MagicReversed;
-        }
+        var footer = new AtbtFooter(observationCount, dataChecksum, headerChecksum);
+        MemoryMarshal.Write(footerBuffer, in footer);
 
         stream.Position = header.FooterOffset;
         stream.Write(footerBuffer[..AtbtConstants.FooterSize]);
@@ -478,13 +463,9 @@ public sealed class TimeSeriesWriter : IDisposable
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private unsafe void WriteValueEntry(long offset, DateTime date, decimal value)
+    private void WriteValueEntry(long offset, DateTime date, decimal value)
     {
-        fixed (byte* ptr = _valueBuffer)
-        {
-            *(long*)ptr = date.Ticks;
-            *(decimal*)(ptr + 8) = value;
-        }
+        Unsafe.WriteUnaligned(ref MemoryMarshal.GetArrayDataReference(_valueBuffer), new ValueEntry(date, value));
 
         _stream.Position = offset;
         _stream.Write(_valueBuffer, 0, AtbtConstants.ValueEntrySize);
@@ -492,13 +473,9 @@ public sealed class TimeSeriesWriter : IDisposable
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private unsafe void WriteIndexEntry(long offset, DateTime date, int valueOffset)
+    private void WriteIndexEntry(long offset, DateTime date, int valueOffset)
     {
-        fixed (byte* ptr = _indexBuffer)
-        {
-            *(long*)ptr = date.Ticks;
-            *(int*)(ptr + 8) = valueOffset;
-        }
+        Unsafe.WriteUnaligned(ref MemoryMarshal.GetArrayDataReference(_indexBuffer), new IndexEntry(date, valueOffset));
 
         _stream.Position = offset;
         _stream.Write(_indexBuffer, 0, AtbtConstants.IndexEntrySize);
@@ -859,7 +836,7 @@ public sealed class TimeSeriesWriter : IDisposable
         tempStream.Flush(flushToDisk: _enableFsync);
     }
 
-    private unsafe void CopyExistingValuesAndIndex(
+    private void CopyExistingValuesAndIndex(
         FileStream tempStream,
         in AtbtHeader newHeader,
         int existingCount,
@@ -882,20 +859,18 @@ public sealed class TimeSeriesWriter : IDisposable
                 _stream.Position = checked(_header.ValuesOffset + ((long)copied * AtbtConstants.ValueEntrySize));
                 _stream.ReadExactly(valueBuffer.AsSpan(0, batchValueBytes));
 
-                fixed (byte* vPtr = valueBuffer)
+                ref var vRef = ref MemoryMarshal.GetArrayDataReference(valueBuffer);
+                ref var iRef = ref MemoryMarshal.GetArrayDataReference(indexBuffer);
+                var valueByteOffset = 0;
+                var indexByteOffset = 0;
+                for (var i = 0; i < batchCount; i++)
                 {
-                    fixed (byte* iPtr = indexBuffer)
-                    {
-                        var vp = vPtr;
-                        var ip = iPtr;
-                        for (var i = 0; i < batchCount; i++)
-                        {
-                            *(long*)ip = *(long*)vp;
-                            *(int*)(ip + 8) = checked((copied + i) * AtbtConstants.ValueEntrySize);
-                            vp += AtbtConstants.ValueEntrySize;
-                            ip += AtbtConstants.IndexEntrySize;
-                        }
-                    }
+                    var dateTicks = Unsafe.ReadUnaligned<long>(ref Unsafe.Add(ref vRef, valueByteOffset));
+                    Unsafe.WriteUnaligned(
+                        ref Unsafe.Add(ref iRef, indexByteOffset),
+                        new IndexEntry(dateTicks, checked((copied + i) * AtbtConstants.ValueEntrySize)));
+                    valueByteOffset += AtbtConstants.ValueEntrySize;
+                    indexByteOffset += AtbtConstants.IndexEntrySize;
                 }
 
                 tempStream.Position = checked(newHeader.ValuesOffset + ((long)copied * AtbtConstants.ValueEntrySize));

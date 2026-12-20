@@ -24,6 +24,8 @@ namespace AdaskoTheBeAsT.TimeSeries.Serialization.IntegrationTests;
 #pragma warning disable IDISP004 // Don't ignore created IDisposable
 public sealed class NbpDataLoadTests : IDisposable
 {
+    private const string NbpJsonFilePattern = "nbp_usd_pln_*.json";
+
     private readonly ITestOutputHelper _output;
     private readonly string _testDirectory;
     private readonly string _contentDirectory;
@@ -158,7 +160,7 @@ public sealed class NbpDataLoadTests : IDisposable
             return;
         }
 
-        var jsonFiles = Directory.GetFiles(_contentDirectory, "nbp_usd_pln_*.json");
+        var jsonFiles = Directory.GetFiles(_contentDirectory, NbpJsonFilePattern);
         if (jsonFiles.Length == 0)
         {
             _output.WriteLine("No NBP JSON files found in Content directory");
@@ -243,7 +245,7 @@ public sealed class NbpDataLoadTests : IDisposable
             return;
         }
 
-        var jsonFiles = Directory.GetFiles(_contentDirectory, "nbp_usd_pln_*.json");
+        var jsonFiles = Directory.GetFiles(_contentDirectory, NbpJsonFilePattern);
         if (jsonFiles.Length == 0)
         {
             return;
@@ -284,7 +286,7 @@ public sealed class NbpDataLoadTests : IDisposable
             return;
         }
 
-        var jsonFiles = Directory.GetFiles(_contentDirectory, "nbp_usd_pln_*.json");
+        var jsonFiles = Directory.GetFiles(_contentDirectory, NbpJsonFilePattern);
         if (jsonFiles.Length == 0)
         {
             return;
@@ -324,7 +326,7 @@ public sealed class NbpDataLoadTests : IDisposable
             return;
         }
 
-        var jsonFiles = Directory.GetFiles(_contentDirectory, "nbp_usd_pln_*.json");
+        var jsonFiles = Directory.GetFiles(_contentDirectory, NbpJsonFilePattern);
         if (jsonFiles.Length == 0)
         {
             return;
@@ -341,7 +343,9 @@ public sealed class NbpDataLoadTests : IDisposable
         using var source4 = new MemoryMappedByteSource(filePath);
         using var reader = new TimeSeriesReader(source4);
 
+#pragma warning disable S2245 // Deterministic PRNG seed for non-cryptographic binary search test indices.
         var random = new Random(42);
+#pragma warning restore S2245
         var searchCount = 10000;
         var sw = System.Diagnostics.Stopwatch.StartNew();
 
@@ -384,7 +388,7 @@ public sealed class NbpDataLoadTests : IDisposable
 
         foreach (var rate in doc.RootElement.GetProperty("rates").EnumerateArray())
         {
-            var dateStr = rate.GetProperty("effectiveDate").GetString()!;
+            var dateStr = rate.GetProperty("effectiveDate").GetString() ?? throw new InvalidDataException("Missing effectiveDate.");
             var date = DateTime.ParseExact(
                 dateStr,
                 "yyyy-MM-dd",
@@ -450,9 +454,73 @@ public sealed class NbpDataLoadTests : IDisposable
         return false;
     }
 
+    private static int FindUsdColumn(System.Data.DataTable table, out int dataStartRow)
+    {
+        var maxHeaderRows = Math.Min(10, table.Rows.Count);
+        for (var row = 0; row < maxHeaderRows; row++)
+        {
+            for (var col = 0; col < table.Columns.Count; col++)
+            {
+                var cellValue = table.Rows[row][col]?.ToString() ?? string.Empty;
+                if (cellValue.Contains("USD", StringComparison.OrdinalIgnoreCase) ||
+                    cellValue.Contains("dolar", StringComparison.OrdinalIgnoreCase))
+                {
+                    dataStartRow = row + 1;
+                    return col;
+                }
+            }
+        }
+
+        dataStartRow = 0;
+        return -1;
+    }
+
+    private static bool TryParseExcelDateCell(object dateCell, out DateTime date)
+    {
+        if (dateCell is DateTime dt)
+        {
+            date = DateTime.SpecifyKind(dt.Date, DateTimeKind.Utc);
+            return true;
+        }
+
+        var dateStr = dateCell.ToString()?.Trim();
+        if (!string.IsNullOrEmpty(dateStr) && TryParseDate(dateStr, out date))
+        {
+            return true;
+        }
+
+        date = default;
+        return false;
+    }
+
+    private static bool TryParseExcelRateCell(object rateCell, out decimal rate)
+    {
+        if (rateCell is double d)
+        {
+            rate = (decimal)d;
+            return true;
+        }
+
+        if (rateCell is decimal dec)
+        {
+            rate = dec;
+            return true;
+        }
+
+        var rateStr = rateCell.ToString()?.Trim().Replace(',', '.');
+        if (!string.IsNullOrEmpty(rateStr) &&
+            decimal.TryParse(rateStr, NumberStyles.Any, CultureInfo.InvariantCulture, out rate))
+        {
+            return true;
+        }
+
+        rate = default;
+        return false;
+    }
+
     private List<(DateTime Date, decimal Rate)> LoadAllJsonRates()
     {
-        var jsonFiles = Directory.GetFiles(_contentDirectory, "nbp_usd_pln_*.json");
+        var jsonFiles = Directory.GetFiles(_contentDirectory, NbpJsonFilePattern);
         if (jsonFiles.Length == 0)
         {
             return [];
@@ -524,87 +592,28 @@ public sealed class NbpDataLoadTests : IDisposable
         }
 
         var table = dataSet.Tables[0];
-
-        // Find USD column - look for "USD" or "1 USD" in header rows
-        var usdColumnIndex = -1;
-        var dateColumnIndex = 0; // Usually first column
-        var dataStartRow = 0;
-
-        // Scan first 10 rows to find headers
-        for (var row = 0; row < Math.Min(10, table.Rows.Count); row++)
-        {
-            for (var col = 0; col < table.Columns.Count; col++)
-            {
-                var cellValue = table.Rows[row][col]?.ToString() ?? string.Empty;
-
-                if (cellValue.Contains("USD", StringComparison.OrdinalIgnoreCase) ||
-                    cellValue.Contains("dolar", StringComparison.OrdinalIgnoreCase))
-                {
-                    usdColumnIndex = col;
-                    dataStartRow = row + 1;
-                    break;
-                }
-            }
-
-            if (usdColumnIndex >= 0)
-            {
-                break;
-            }
-        }
-
+        const int dateColumnIndex = 0; // Usually first column
+        var usdColumnIndex = FindUsdColumn(table, out var dataStartRow);
         if (usdColumnIndex < 0)
         {
             _output.WriteLine($"  USD column not found in {Path.GetFileName(filePath)}");
             return rates;
         }
 
-        // Parse data rows
         for (var row = dataStartRow; row < table.Rows.Count; row++)
         {
             try
             {
                 var dateCell = table.Rows[row][dateColumnIndex];
                 var rateCell = table.Rows[row][usdColumnIndex];
-
                 if (dateCell == null || rateCell == null || dateCell == DBNull.Value || rateCell == DBNull.Value)
                 {
                     continue;
                 }
 
-                DateTime date;
-                if (dateCell is DateTime dt)
-                {
-                    date = DateTime.SpecifyKind(dt.Date, DateTimeKind.Utc);
-                }
-                else
-                {
-                    var dateStr = dateCell.ToString()!.Trim();
-                    if (string.IsNullOrEmpty(dateStr) || !TryParseDate(dateStr, out date))
-                    {
-                        continue;
-                    }
-                }
-
-                decimal rate;
-                if (rateCell is double d)
-                {
-                    rate = (decimal)d;
-                }
-                else if (rateCell is decimal dec)
-                {
-                    rate = dec;
-                }
-                else
-                {
-                    var rateStr = rateCell.ToString()!.Trim().Replace(',', '.');
-                    if (string.IsNullOrEmpty(rateStr) ||
-                        !decimal.TryParse(rateStr, NumberStyles.Any, CultureInfo.InvariantCulture, out rate))
-                    {
-                        continue;
-                    }
-                }
-
-                if (rate > 0 && date.Year >= 1984 && date.Year <= 2001)
+                if (TryParseExcelDateCell(dateCell, out var date) &&
+                    TryParseExcelRateCell(rateCell, out var rate) &&
+                    rate > 0 && date.Year >= 1984 && date.Year <= 2001)
                 {
                     rates.Add((date, rate));
                 }

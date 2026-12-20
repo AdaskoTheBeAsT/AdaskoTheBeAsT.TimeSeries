@@ -32,7 +32,8 @@ internal static class DurableFilePublication
             return;
         }
 
-        var directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
+        var directory = Path.GetDirectoryName(Path.GetFullPath(path))
+            ?? throw new IOException($"Cannot determine parent directory for '{path}'.");
         var openFlags = GetDirectoryOpenFlags();
         var descriptor = NativeMethods.OpenDirectory(directory, openFlags);
         if (descriptor < 0)

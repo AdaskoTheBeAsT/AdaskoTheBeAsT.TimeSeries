@@ -10,12 +10,14 @@ namespace AdaskoTheBeAsT.TimeSeries.Serialization.PerformanceTests;
 // This harness kills only its own worker in an owned temporary directory.
 internal static class CrashValidation
 {
+    private const string AcknowledgedStage = "Acknowledged";
+
     internal static void Run()
     {
         var count = 0;
         foreach (var hmac in new[] { false, true })
         {
-            foreach (var stage in Enum.GetNames<WalWriteStage>().Append("Acknowledged"))
+            foreach (var stage in Enum.GetNames<WalWriteStage>().Append(AcknowledgedStage))
             {
                 Validate(stage, hmac, persisted: false);
                 count++;
@@ -52,11 +54,11 @@ internal static class CrashValidation
         Console.WriteLine("ACK 1");
         Console.Out.Flush();
 
-        if (Enum.TryParse<WalWriteStage>(stage, out var writeStage) || stage == "Acknowledged")
+        if (Enum.TryParse<WalWriteStage>(stage, out var writeStage) || stage == AcknowledgedStage)
         {
             store.WalWriteObserver = observed =>
             {
-                if (observed == writeStage && stage != "Acknowledged")
+                if (observed == writeStage && stage != AcknowledgedStage)
                 {
                     StopAtBoundary();
                 }
@@ -105,13 +107,20 @@ internal static class CrashValidation
         using var directory = new BenchmarkDirectory();
         var owner = Guid.NewGuid().ToString("N");
         File.WriteAllText(directory.File("crash-owner"), owner);
-        var start = new ProcessStartInfo("dotnet")
+        var processPath = Environment.ProcessPath
+            ?? throw new InvalidOperationException("Current process path is unavailable.");
+        var start = new ProcessStartInfo(processPath)
         {
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
-        foreach (var argument in new[] { typeof(Program).Assembly.Location, "--crash-worker", directory.Path, owner, stage,
+        if (string.Equals(Path.GetFileNameWithoutExtension(processPath), "dotnet", StringComparison.OrdinalIgnoreCase))
+        {
+            start.ArgumentList.Add(typeof(Program).Assembly.Location);
+        }
+
+        foreach (var argument in new[] { "--crash-worker", directory.Path, owner, stage,
             hmac.ToString(CultureInfo.InvariantCulture), persisted.ToString(CultureInfo.InvariantCulture) })
         {
             start.ArgumentList.Add(argument);
@@ -124,13 +133,17 @@ internal static class CrashValidation
             while (true)
             {
                 var line = child.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
-                BenchmarkData.Require(line != null, "Crash worker exited before its boundary.");
+                if (line is null)
+                {
+                    throw new InvalidOperationException("Crash worker exited before its boundary.");
+                }
+
                 if (line == "READY")
                 {
                     break;
                 }
 
-                if (line!.StartsWith("ACK ", StringComparison.Ordinal))
+                if (line.StartsWith("ACK ", StringComparison.Ordinal))
                 {
                     acknowledged = long.Parse(line.AsSpan(4), CultureInfo.InvariantCulture);
                 }
@@ -162,7 +175,7 @@ internal static class CrashValidation
             {
                 BenchmarkData.Require(values.Length is 1 or 2 && values[0] == 100m &&
                     (values.Length == 1 || values[1] == 200m), "Acknowledged value or record ordering was lost.");
-                BenchmarkData.Require(stage != "Acknowledged" || values.Length == 2, "Second acknowledged value was lost.");
+                BenchmarkData.Require(stage != AcknowledgedStage || values.Length == 2, "Second acknowledged value was lost.");
             }
         }
 

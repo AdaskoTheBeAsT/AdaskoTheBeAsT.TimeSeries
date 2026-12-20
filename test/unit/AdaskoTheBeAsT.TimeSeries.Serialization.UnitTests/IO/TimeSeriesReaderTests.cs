@@ -361,7 +361,9 @@ public sealed class TimeSeriesReaderTests : IDisposable
         // Act
         using var scope6 = ReaderScope.FromFile(filePath);
         var reader = scope6.Reader;
-        var act = () => reader.ForEachLast(5, null!);
+#pragma warning disable CS8625 // Intentionally passing null to verify ArgumentNullException.
+        var act = () => reader.ForEachLast(5, null);
+#pragma warning restore CS8625
 
         // Assert
         act.Should().Throw<ArgumentNullException>();
@@ -430,10 +432,10 @@ public sealed class TimeSeriesReaderTests : IDisposable
 
         var action = () =>
         {
-#pragma warning disable IDISP016, IDISP017 // Don't use disposed instance
+#pragma warning disable IDISP016, IDISP017, S3966 // Intentionally testing idempotent Dispose().
             reader.Dispose();
             reader.Dispose();
-#pragma warning restore IDISP016,IDISP017 // Don't use disposed instance
+#pragma warning restore IDISP016, IDISP017, S3966
         };
 
         // Act & Assert - Should not throw

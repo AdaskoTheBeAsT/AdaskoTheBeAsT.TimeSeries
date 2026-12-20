@@ -11,10 +11,12 @@ namespace AdaskoTheBeAsT.TimeSeries.Serialization.PerformanceTests;
 [BenchmarkCategory("Baseline")]
 public class ConcurrentMemTableBenchmarks : BenchmarkFixture
 {
-    private IBenchmarkMemTable _table = null!;
-    private PersistentWorkers _workers = null!;
-    private decimal[] _results = null!;
-    private long[] _allocated = null!;
+#pragma warning disable CS8618 // Initialized in [GlobalSetup]
+    private IBenchmarkMemTable _table;
+    private PersistentWorkers _workers;
+#pragma warning restore CS8618
+    private decimal[] _results = [];
+    private long[] _allocated = [];
     private readonly List<long> _workerAllocations = new();
 
     [Params(false, true)]

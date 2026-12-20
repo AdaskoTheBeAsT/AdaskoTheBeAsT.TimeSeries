@@ -663,15 +663,15 @@ public sealed partial class CompactionService : IDisposable
         ReadOnlySpan<ValueEntry> persistedValues,
         List<(int Index, DateTime Date, decimal Value)> newEntries)
     {
-        var persistedHasRevisions = reader?.HasRevisions == true;
+        var persistedHasRevisions = reader is { HasRevisions: true };
         var memHasRevisions = _activeMemTable.HasRevisions;
         if (!persistedHasRevisions && !memHasRevisions)
         {
             return ([], null, 0L);
         }
 
-        var persistedRevsByTicks = persistedHasRevisions
-            ? reader!.View.GetAllRevisionsByTicks()
+        var persistedRevsByTicks = reader is { HasRevisions: true }
+            ? reader.View.GetAllRevisionsByTicks()
             : null;
         var mergedByDate = new Dictionary<long, List<RevisionEntry>>();
 
@@ -726,13 +726,12 @@ public sealed partial class CompactionService : IDisposable
             var origDateTicks = persistedValues[i].DateTicks;
             var effectiveDateTicks = hasMemOverride ? overrideDate.Ticks : origDateTicks;
             persistedRevsByTicks.TryGetValue(origDateTicks, out var persistedRevs);
-            var hasMemRevs = _activeMemTable.TryGetRawRevisionsForCompaction(i, out var memRevs) && memRevs!.Count > 0;
 
-            if (hasMemRevs)
+            if (_activeMemTable.TryGetRawRevisionsForCompaction(i, out var memRevs) && memRevs is { Count: > 0 })
             {
                 var combined = persistedRevs is { Length: > 0 }
-                    ? memRevs!.Concat(persistedRevs).OrderByDescending(r => r.RevisionDateTicks).ToArray()
-                    : memRevs!.OrderByDescending(r => r.RevisionDateTicks).ToArray();
+                    ? memRevs.Concat(persistedRevs).OrderByDescending(r => r.RevisionDateTicks).ToArray()
+                    : memRevs.OrderByDescending(r => r.RevisionDateTicks).ToArray();
                 AddRevisionHistory(mergedByDate, effectiveDateTicks, combined.AsSpan());
             }
             else if (persistedRevs is { Length: > 0 })
@@ -759,7 +758,7 @@ public sealed partial class CompactionService : IDisposable
                 continue;
             }
 
-            if (_activeMemTable.TryGetRawRevisionsForCompaction(i, out var memRevs) && memRevs!.Count > 0)
+            if (_activeMemTable.TryGetRawRevisionsForCompaction(i, out var memRevs) && memRevs is { Count: > 0 })
             {
                 var effectiveDateTicks = hasMemOverride ? overrideDate.Ticks : persistedValues[i].DateTicks;
                 var sorted = memRevs.OrderByDescending(r => r.RevisionDateTicks).ToArray();
@@ -775,7 +774,7 @@ public sealed partial class CompactionService : IDisposable
         for (var i = 0; i < newEntries.Count; i++)
         {
             var (idx, date, _) = newEntries[i];
-            if (_activeMemTable.TryGetRawRevisionsForCompaction(idx, out var memRevs) && memRevs!.Count > 0)
+            if (_activeMemTable.TryGetRawRevisionsForCompaction(idx, out var memRevs) && memRevs is { Count: > 0 })
             {
                 var sorted = memRevs.OrderByDescending(r => r.RevisionDateTicks).ToArray();
                 AddRevisionHistory(mergedByDate, date.Ticks, sorted.AsSpan());

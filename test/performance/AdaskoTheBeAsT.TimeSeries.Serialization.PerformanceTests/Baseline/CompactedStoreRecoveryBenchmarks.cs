@@ -7,7 +7,9 @@ namespace AdaskoTheBeAsT.TimeSeries.Serialization.PerformanceTests;
 [BenchmarkCategory("Baseline")]
 public class CompactedStoreRecoveryBenchmarks : BenchmarkFixture
 {
-    private BenchmarkDirectory _directory = null!;
+#pragma warning disable CS8618 // Initialized in [GlobalSetup]
+    private BenchmarkDirectory _directory;
+#pragma warning restore CS8618
 
     [Params(10000, 100000, 1000000)]
     public int ObservationCount { get; set; }

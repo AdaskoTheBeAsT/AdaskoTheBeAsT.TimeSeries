@@ -329,7 +329,7 @@ public sealed class CorrectnessRegressionTests : IDisposable
 
         // Deleting the last persisted row should fall back to row 1, not return deleted row 2.
         store.Delete(2);
-        store.GetLatest()!.Value.Value.Should().Be(200m);
+        store.GetLatest()?.Value.Should().Be(200m);
 
         // Deleting all persisted rows should return null.
         store.Delete(1);
@@ -365,7 +365,7 @@ public sealed class CorrectnessRegressionTests : IDisposable
         using (var store = new TimeSeriesStore(basePath, options))
         {
             // Highest live index is still 2 (value 300m), not index 0 (111m).
-            store.GetLatest()!.Value.Value.Should().Be(300m);
+            store.GetLatest()?.Value.Should().Be(300m);
         }
 
         // Update index 1 and delete index 2; GetLatest should return the updated index 1 (222m).
@@ -376,7 +376,7 @@ public sealed class CorrectnessRegressionTests : IDisposable
         }
 
         using var storeAfterDelete = new TimeSeriesStore(basePath, options);
-        storeAfterDelete.GetLatest()!.Value.Value.Should().Be(222m);
+        storeAfterDelete.GetLatest()?.Value.Should().Be(222m);
     }
 
     [Fact]

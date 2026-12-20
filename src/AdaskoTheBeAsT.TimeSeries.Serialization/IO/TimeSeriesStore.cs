@@ -151,16 +151,19 @@ public sealed class TimeSeriesStore : IDisposable
                 return (memDate, memValue);
             }
 
-            for (var idx = maxPersistedIndex; idx >= 0; idx--)
+            if (reader != null)
             {
-                if (hasMemValue && idx <= maxMemIndex)
+                for (var idx = maxPersistedIndex; idx >= 0; idx--)
                 {
-                    return (memDate, memValue);
-                }
+                    if (hasMemValue && idx <= maxMemIndex)
+                    {
+                        return (memDate, memValue);
+                    }
 
-                if (!memTable.IsDeleted(idx))
-                {
-                    return reader!.GetAt(idx);
+                    if (!memTable.IsDeleted(idx))
+                    {
+                        return reader.GetAt(idx);
+                    }
                 }
             }
 

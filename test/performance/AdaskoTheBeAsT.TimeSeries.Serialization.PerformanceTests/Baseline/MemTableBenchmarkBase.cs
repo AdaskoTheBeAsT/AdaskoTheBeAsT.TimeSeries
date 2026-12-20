@@ -48,8 +48,10 @@ internal sealed class ImmutableBenchmarkTable : IBenchmarkMemTable
 [BenchmarkCategory("Baseline")]
 public abstract class MemTableBenchmarkBase
 {
-    protected IBenchmarkMemTable Table = null!;
-    private int[] _indices = null!;
+#pragma warning disable CS8618 // Initialized in [GlobalSetup]
+    protected IBenchmarkMemTable Table;
+#pragma warning restore CS8618
+    private int[] _indices = [];
     private int _addedEntries;
     private int _revisionIndex;
 

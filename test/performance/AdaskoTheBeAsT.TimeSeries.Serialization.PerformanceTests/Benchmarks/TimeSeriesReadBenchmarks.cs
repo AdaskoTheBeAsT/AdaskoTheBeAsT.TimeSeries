@@ -17,21 +17,20 @@ public class TimeSeriesReadBenchmarks : IDisposable
     private const int MediumFileSize = 100_000;
     private const int LargeFileSize = 1_000_000;
 
-    private string _testDirectory = null!;
-    private string _smallFilePath = null!;
-    private string _mediumFilePath = null!;
-    private string _largeFilePath = null!;
+    private string _testDirectory = string.Empty;
 
-    private AtbtDataView _smallView = null!;
-    private AtbtDataView _mediumView = null!;
-    private AtbtDataView _largeView = null!;
+#pragma warning disable CS8618 // Initialized in [GlobalSetup]
+    private AtbtDataView _smallView;
+    private AtbtDataView _mediumView;
+    private AtbtDataView _largeView;
 
-    private TimeSeriesReader _smallReader = null!;
-    private TimeSeriesReader _mediumReader = null!;
-    private TimeSeriesReader _largeReader = null!;
+    private TimeSeriesReader _smallReader;
+    private TimeSeriesReader _mediumReader;
+    private TimeSeriesReader _largeReader;
+#pragma warning restore CS8618
 
-    private ValueEntry[] _buffer100 = null!;
-    private ValueEntry[] _buffer1000 = null!;
+    private ValueEntry[] _buffer100 = [];
+    private ValueEntry[] _buffer1000 = [];
 
     [GlobalSetup]
     public void Setup()
@@ -39,9 +38,9 @@ public class TimeSeriesReadBenchmarks : IDisposable
         _testDirectory = Path.Combine(Path.GetTempPath(), "TimeSeriesBenchmarks", Guid.NewGuid().ToString());
         Directory.CreateDirectory(_testDirectory);
 
-        _smallFilePath = CreateTestFile("small.atbt", SmallFileSize);
-        _mediumFilePath = CreateTestFile("medium.atbt", MediumFileSize);
-        _largeFilePath = CreateTestFile("large.atbt", LargeFileSize);
+        var smallFilePath = CreateTestFile("small.atbt", SmallFileSize);
+        var mediumFilePath = CreateTestFile("medium.atbt", MediumFileSize);
+        var largeFilePath = CreateTestFile("large.atbt", LargeFileSize);
 
         _smallReader?.Dispose();
         _mediumReader?.Dispose();
@@ -51,9 +50,9 @@ public class TimeSeriesReadBenchmarks : IDisposable
         _mediumView?.Dispose();
         _largeView?.Dispose();
 
-        _smallView = CreateView(_smallFilePath);
-        _mediumView = CreateView(_mediumFilePath);
-        _largeView = CreateView(_largeFilePath);
+        _smallView = CreateView(smallFilePath);
+        _mediumView = CreateView(mediumFilePath);
+        _largeView = CreateView(largeFilePath);
 
         _smallReader = new TimeSeriesReader(_smallView, ownsView: false);
         _mediumReader = new TimeSeriesReader(_mediumView, ownsView: false);

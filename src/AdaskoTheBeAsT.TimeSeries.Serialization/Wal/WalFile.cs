@@ -433,6 +433,48 @@ public sealed class WalFile : IDisposable
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ValidateEntryHeader(in WalEntryHeader header, long previousSequence)
+    {
+        var expectedPayloadSize = header.EntryType switch
+        {
+            WalEntryType.AddValue => 24,
+            WalEntryType.AddRevision => AtbtConstants.RevisionEntrySize,
+            WalEntryType.DeleteValue or WalEntryType.Checkpoint => 0,
+            _ => throw new InvalidDataException("Unknown WAL entry type."),
+        };
+        var validObservationIndex = header.EntryType == WalEntryType.Checkpoint
+            ? header.ObservationIndex == -1
+            : header.ObservationIndex >= 0;
+        if (header.PayloadSize != expectedPayloadSize ||
+            header.SequenceNumber <= previousSequence ||
+            header.TimestampTicks < DateTime.MinValue.Ticks ||
+            header.TimestampTicks > DateTime.MaxValue.Ticks ||
+            !validObservationIndex)
+        {
+            throw new InvalidDataException("Invalid WAL entry header.");
+        }
+    }
+
+    private static void ValidateFileHeaderAndFeatures(in WalFileHeader header, WalFileFeatures fileFlags)
+    {
+        if (!header.IsValid())
+        {
+            throw new InvalidDataException("Invalid WAL file format.");
+        }
+
+        const WalFileFeatures knownFlags = WalFileFeatures.ChecksumEnabled | WalFileFeatures.HasIntegrityTrailer | WalFileFeatures.UsesHmac;
+        var validTrailer = fileFlags.HasFlag(WalFileFeatures.HasIntegrityTrailer)
+            ? header.Reserved is > 0 and <= WalConstants.MaxIntegrityTagLength
+            : header.Reserved == 0 && !fileFlags.HasFlag(WalFileFeatures.UsesHmac);
+        if ((fileFlags & ~knownFlags) != WalFileFeatures.None ||
+            header.FirstSequenceNumber < 1 ||
+            !validTrailer)
+        {
+            throw new InvalidDataException("Invalid WAL file features, sequence floor or trailer length.");
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void AssembleRecord(
         Span<byte> record,
         long seqNum,
@@ -596,87 +638,25 @@ public sealed class WalFile : IDisposable
         {
             while (true)
             {
-                var available = buffered - pos;
-                if (available < MaxKnownRecordSize && filePos < fileLength)
-                {
-                    if (available > 0 && pos > 0)
-                    {
-                        buffer.AsSpan(pos, available).CopyTo(buffer);
-                    }
-
-                    buffered = available;
-                    pos = 0;
-
-                    while (buffered < buffer.Length && filePos < fileLength)
-                    {
-                        var toRead = (int)Math.Min(buffer.Length - buffered, fileLength - filePos);
-                        var read = RandomAccess.Read(_stream.SafeFileHandle, buffer.AsSpan(buffered, toRead), filePos);
-                        if (read <= 0)
-                        {
-                            break;
-                        }
-
-                        buffered += read;
-                        filePos += read;
-                    }
-
-                    available = buffered - pos;
-                }
-
-                if (available == 0)
+                var available = RefillScanBuffer(buffer, fileLength, ref filePos, ref pos, ref buffered);
+                if (available < WalConstants.EntryHeaderSize)
                 {
                     break;
                 }
 
-                if (available < WalConstants.EntryHeaderSize)
-                {
-                    return validEnd;
-                }
-
                 var headerSpan = buffer.AsSpan(pos, WalConstants.EntryHeaderSize);
                 var header = MemoryMarshal.Read<WalEntryHeader>(headerSpan);
-                var expectedPayloadSize = header.EntryType switch
-                {
-                    WalEntryType.AddValue => 24,
-                    WalEntryType.AddRevision => AtbtConstants.RevisionEntrySize,
-                    WalEntryType.DeleteValue or WalEntryType.Checkpoint => 0,
-                    _ => throw new InvalidDataException("Unknown WAL entry type."),
-                };
-                if (header.PayloadSize != expectedPayloadSize ||
-                    header.SequenceNumber <= previousSequence ||
-                    header.TimestampTicks < DateTime.MinValue.Ticks ||
-                    header.TimestampTicks > DateTime.MaxValue.Ticks ||
-                    (header.EntryType == WalEntryType.Checkpoint ? header.ObservationIndex != -1 : header.ObservationIndex < 0))
-                {
-                    throw new InvalidDataException("Invalid WAL entry header.");
-                }
+                ValidateEntryHeader(in header, previousSequence);
 
                 var entrySize = WalConstants.EntryHeaderSize + header.PayloadSize + _integrityTagLength;
                 if (available < entrySize)
                 {
-                    return validEnd;
+                    break;
                 }
 
                 var payloadSpan = buffer.AsSpan(pos + WalConstants.EntryHeaderSize, header.PayloadSize);
                 var integrityTagSpan = buffer.AsSpan(pos + WalConstants.EntryHeaderSize + header.PayloadSize, _integrityTagLength);
-
-                if (_checksumEnabled)
-                {
-                    var expectedChecksum = ComputeChecksum(headerSpan[..25], payloadSpan, checksum);
-                    if (expectedChecksum != header.Checksum)
-                    {
-                        throw new InvalidDataException("WAL entry checksum mismatch.");
-                    }
-                }
-
-                if (_integrityTagLength > 0)
-                {
-                    var verifyResult = _blockProtector.Verify(headerSpan, payloadSpan, integrityTagSpan);
-                    if (!verifyResult.Success)
-                    {
-                        throw new InvalidDataException("WAL entry integrity verification failed.");
-                    }
-                }
+                VerifyEntryIntegrity(headerSpan, payloadSpan, integrityTagSpan, header.Checksum, checksum);
 
                 previousSequence = header.SequenceNumber;
                 lastSequenceNumber = header.SequenceNumber;
@@ -702,6 +682,71 @@ public sealed class WalFile : IDisposable
         }
     }
 #pragma warning restore MA0051
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int RefillScanBuffer(
+        byte[] buffer,
+        long fileLength,
+        ref long filePos,
+        ref int pos,
+        ref int buffered)
+    {
+        var available = buffered - pos;
+        if (available >= MaxKnownRecordSize || filePos >= fileLength)
+        {
+            return available;
+        }
+
+        if (available > 0 && pos > 0)
+        {
+            buffer.AsSpan(pos, available).CopyTo(buffer);
+        }
+
+        buffered = available;
+        pos = 0;
+
+        while (buffered < buffer.Length && filePos < fileLength)
+        {
+            var toRead = (int)Math.Min(buffer.Length - buffered, fileLength - filePos);
+            var read = RandomAccess.Read(_stream.SafeFileHandle, buffer.AsSpan(buffered, toRead), filePos);
+            if (read <= 0)
+            {
+                break;
+            }
+
+            buffered += read;
+            filePos += read;
+        }
+
+        return buffered - pos;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void VerifyEntryIntegrity(
+        ReadOnlySpan<byte> headerSpan,
+        ReadOnlySpan<byte> payloadSpan,
+        ReadOnlySpan<byte> integrityTagSpan,
+        uint headerChecksum,
+        Crc32 checksum)
+    {
+        if (_checksumEnabled)
+        {
+            var expectedChecksum = ComputeChecksum(headerSpan[..25], payloadSpan, checksum);
+            if (expectedChecksum != headerChecksum)
+            {
+                throw new InvalidDataException("WAL entry checksum mismatch.");
+            }
+        }
+
+        if (_integrityTagLength > 0)
+        {
+            var verifyResult = _blockProtector.Verify(headerSpan, payloadSpan, integrityTagSpan);
+            if (!verifyResult.Success)
+            {
+                throw new InvalidDataException("WAL entry integrity verification failed.");
+            }
+        }
+    }
 
     [SkipLocalsInit]
     private long AppendEntry(WalEntryType entryType, int observationIndex, ReadOnlySpan<byte> payload)
@@ -845,7 +890,6 @@ public sealed class WalFile : IDisposable
         _lastCheckpointSequenceNumber = 0;
     }
 
-#pragma warning disable MA0051 // Method is too long
     private void LoadExistingFile(bool scanEntries)
     {
         var fileLength = _stream.Length;
@@ -859,48 +903,14 @@ public sealed class WalFile : IDisposable
         _stream.ReadExactly(headerBytes);
 
         var header = MemoryMarshal.Read<WalFileHeader>(headerBytes);
-
-        if (!header.IsValid())
-        {
-            throw new InvalidDataException("Invalid WAL file format.");
-        }
-
         _fileFlags = (WalFileFeatures)header.Flags;
-        const WalFileFeatures knownFlags = WalFileFeatures.ChecksumEnabled | WalFileFeatures.HasIntegrityTrailer | WalFileFeatures.UsesHmac;
-        if ((_fileFlags & ~knownFlags) != WalFileFeatures.None ||
-            header.FirstSequenceNumber < 1 ||
-            (_fileFlags.HasFlag(WalFileFeatures.HasIntegrityTrailer)
-                ? header.Reserved is <= 0 or > WalConstants.MaxIntegrityTagLength
-                : header.Reserved != 0 || _fileFlags.HasFlag(WalFileFeatures.UsesHmac)))
-        {
-            throw new InvalidDataException("Invalid WAL file features, sequence floor or trailer length.");
-        }
+        ValidateFileHeaderAndFeatures(in header, _fileFlags);
 
         _integrityTagLength = _fileFlags.HasFlag(WalFileFeatures.HasIntegrityTrailer)
             ? (int)header.Reserved
             : 0;
-
         _checksumEnabled = _fileFlags.HasFlag(WalFileFeatures.ChecksumEnabled);
-
-        if (_integrityTagLength == 0 && _blockProtector.TagLength > 0)
-        {
-            throw new InvalidOperationException("WAL file was created without integrity trailers; configure options without a block protector.");
-        }
-
-        if (_integrityTagLength > 0 && _blockProtector.TagLength == 0)
-        {
-            throw new InvalidOperationException("WAL file requires an integrity protector but none was provided.");
-        }
-
-        if (_integrityTagLength > 0 && _blockProtector.TagLength != _integrityTagLength)
-        {
-            throw new InvalidOperationException("Integrity tag length mismatch between WAL file and configured protector.");
-        }
-
-        if (_fileFlags.HasFlag(WalFileFeatures.UsesHmac) && _blockProtector is not HmacSha256BlockProtector)
-        {
-            throw new InvalidOperationException("WAL file was created with HMAC protection; configure an HmacSha256BlockProtector with the correct key.");
-        }
+        ValidateProtectorCompatibility();
 
         _firstSequenceNumber = header.FirstSequenceNumber;
         _currentSequenceNumber = header.FirstSequenceNumber - 1;
@@ -929,7 +939,29 @@ public sealed class WalFile : IDisposable
         _currentSequenceNumber = lastSeq;
         _lastCheckpointSequenceNumber = lastCkpt;
     }
-#pragma warning restore MA0051
+
+    private void ValidateProtectorCompatibility()
+    {
+        if (_integrityTagLength == 0 && _blockProtector.TagLength > 0)
+        {
+            throw new InvalidOperationException("WAL file was created without integrity trailers; configure options without a block protector.");
+        }
+
+        if (_integrityTagLength > 0 && _blockProtector.TagLength == 0)
+        {
+            throw new InvalidOperationException("WAL file requires an integrity protector but none was provided.");
+        }
+
+        if (_integrityTagLength > 0 && _blockProtector.TagLength != _integrityTagLength)
+        {
+            throw new InvalidOperationException("Integrity tag length mismatch between WAL file and configured protector.");
+        }
+
+        if (_fileFlags.HasFlag(WalFileFeatures.UsesHmac) && _blockProtector is not HmacSha256BlockProtector)
+        {
+            throw new InvalidOperationException("WAL file was created with HMAC protection; configure an HmacSha256BlockProtector with the correct key.");
+        }
+    }
 
     private int GetStreamBufferSize() =>
         _flushPolicy == FlushPolicy.EveryWrite ? 4096 : BufferedStreamSize;

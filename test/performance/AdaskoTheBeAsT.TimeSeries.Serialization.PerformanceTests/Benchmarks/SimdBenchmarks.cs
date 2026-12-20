@@ -12,10 +12,10 @@ namespace AdaskoTheBeAsT.TimeSeries.Serialization.PerformanceTests;
 [RankColumn]
 public class SimdBenchmarks
 {
-    private IndexEntry[] _entries100 = null!;
-    private IndexEntry[] _entries1000 = null!;
-    private IndexEntry[] _entries10000 = null!;
-    private IndexEntry[] _entries100000 = null!;
+    private IndexEntry[] _entries100 = [];
+    private IndexEntry[] _entries1000 = [];
+    private IndexEntry[] _entries10000 = [];
+    private IndexEntry[] _entries100000 = [];
 
     private long _targetTicksBeginning;
     private long _targetTicksMiddle;

@@ -7,6 +7,7 @@ namespace AdaskoTheBeAsT.TimeSeries.Serialization;
 /// <summary>
 /// Byte source backed by a memory-mapped file.
 /// </summary>
+#pragma warning disable S6640 // Memory-mapped view handle requires unsafe pointer acquisition for zero-copy reads.
 public sealed unsafe class MemoryMappedByteSource : IAtbtByteSource
 {
     private readonly FileStream _stream;

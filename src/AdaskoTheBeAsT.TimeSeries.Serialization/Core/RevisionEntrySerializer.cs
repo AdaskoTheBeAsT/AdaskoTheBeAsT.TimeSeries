@@ -7,6 +7,7 @@ namespace AdaskoTheBeAsT.TimeSeries.Serialization;
 /// <summary>
 /// Helper methods for reading/writing RevisionEntry to raw memory.
 /// </summary>
+#pragma warning disable S6640 // Zero-copy binary serialization exposes and uses raw pointer access.
 public static class RevisionEntrySerializer
 {
     /// <summary>

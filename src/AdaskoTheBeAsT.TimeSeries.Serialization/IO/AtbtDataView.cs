@@ -10,6 +10,7 @@ namespace AdaskoTheBeAsT.TimeSeries.Serialization;
 /// <summary>
 /// Read-only ATBT view backed by an <see cref="IAtbtByteSource"/>.
 /// </summary>
+#pragma warning disable S6640 // Zero-copy ATBT view accesses memory-mapped header, index, values, and revisions via raw pointers.
 public unsafe class AtbtDataView : IDisposable
 {
     private readonly IAtbtByteSource _source;
@@ -387,6 +388,18 @@ public unsafe class AtbtDataView : IDisposable
 
     private void ValidateLayout()
     {
+        var observationCount = ValidateFooterAndHeader();
+        ValidateIndexSection();
+        ValidateValuesSection(observationCount);
+
+        if (HasRevisions)
+        {
+            ValidateRevisionsSection();
+        }
+    }
+
+    private long ValidateFooterAndHeader()
+    {
         if (_footerOffset < AtbtConstants.HeaderSize || _footerOffset > _length - AtbtConstants.FooterSize)
         {
             throw new InvalidDataException("ATBT footer offset is outside payload bounds.");
@@ -410,6 +423,11 @@ public unsafe class AtbtDataView : IDisposable
             throw new InvalidDataException("Unsupported ATBT entry sizes.");
         }
 
+        return observationCount;
+    }
+
+    private void ValidateIndexSection()
+    {
         var indexOffset = _header->IndexOffset;
         if (indexOffset < AtbtConstants.HeaderSize || indexOffset > _length - sizeof(int))
         {
@@ -421,7 +439,10 @@ public unsafe class AtbtDataView : IDisposable
         {
             throw new InvalidDataException("ATBT index section exceeds payload bounds.");
         }
+    }
 
+    private void ValidateValuesSection(long observationCount)
+    {
         var valuesOffset = _header->ValuesOffset;
         if (valuesOffset < AtbtConstants.HeaderSize
             || valuesOffset > _length
@@ -429,20 +450,20 @@ public unsafe class AtbtDataView : IDisposable
         {
             throw new InvalidDataException("ATBT values section exceeds payload bounds.");
         }
+    }
 
-        if (HasRevisions)
+    private void ValidateRevisionsSection()
+    {
+        var revisionsOffset = _header->RevisionsOffset;
+        if (revisionsOffset < AtbtConstants.HeaderSize || revisionsOffset > _length - sizeof(int))
         {
-            var revisionsOffset = _header->RevisionsOffset;
-            if (revisionsOffset < AtbtConstants.HeaderSize || revisionsOffset > _length - sizeof(int))
-            {
-                throw new InvalidDataException("ATBT revisions offset is outside payload bounds.");
-            }
+            throw new InvalidDataException("ATBT revisions offset is outside payload bounds.");
+        }
 
-            var groupCount = *(int*)(_basePointer + revisionsOffset);
-            if (groupCount < 0)
-            {
-                throw new InvalidDataException("Invalid ATBT revision group count.");
-            }
+        var groupCount = *(int*)(_basePointer + revisionsOffset);
+        if (groupCount < 0)
+        {
+            throw new InvalidDataException("Invalid ATBT revision group count.");
         }
     }
 

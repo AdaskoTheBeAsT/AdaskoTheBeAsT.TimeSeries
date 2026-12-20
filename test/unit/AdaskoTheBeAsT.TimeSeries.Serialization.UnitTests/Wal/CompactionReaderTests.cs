@@ -11,6 +11,8 @@ namespace AdaskoTheBeAsT.TimeSeries.Serialization.UnitTests.Wal;
 #pragma warning disable IDISP013 // Workers are joined before disposing captured services and signals.
 public sealed class CompactionReaderTests : IDisposable
 {
+    private const string AtbtExtension = ".atbt";
+
     private readonly string _directory = Path.Combine(Path.GetTempPath(), nameof(CompactionReaderTests), Guid.NewGuid().ToString("N"));
 
     public CompactionReaderTests()
@@ -111,7 +113,7 @@ public sealed class CompactionReaderTests : IDisposable
             {
                 lock (service.SyncRoot)
                 {
-                    var reader = service.PersistedReader!;
+                    var reader = service.PersistedReader ?? throw new InvalidOperationException("Expected persisted reader.");
                     borrowed.SetResult();
                     if (!resume.Wait(TimeSpan.FromSeconds(10)))
                     {
@@ -172,7 +174,7 @@ public sealed class CompactionReaderTests : IDisposable
             }
         }
 
-        using (var stream = OpenExclusively(BasePath + ".atbt"))
+        using (var stream = OpenExclusively(BasePath + AtbtExtension))
         {
             stream.Length.Should().BeGreaterThan(0);
         }
@@ -183,14 +185,14 @@ public sealed class CompactionReaderTests : IDisposable
             value.Should().Be(7m);
         }
 
-        using var released = OpenExclusively(BasePath + ".atbt");
+        using var released = OpenExclusively(BasePath + AtbtExtension);
         released.Length.Should().BeGreaterThan(0);
     }
 
     [Fact]
     public void InvalidInitialReader_ShouldFailClosedAndReleaseOwnedResources()
     {
-        var path = BasePath + ".atbt";
+        var path = BasePath + AtbtExtension;
         File.WriteAllBytes(path, new byte[AtbtConstants.HeaderSize + AtbtConstants.FooterSize]);
         Assert.Throws<InvalidDataException>(() =>
         {
@@ -236,7 +238,7 @@ public sealed class CompactionReaderTests : IDisposable
         {
             using var reopened = CreateService();
         });
-        using var released = OpenExclusively(BasePath + ".atbt");
+        using var released = OpenExclusively(BasePath + AtbtExtension);
         released.Length.Should().BeGreaterThan(0);
     }
 

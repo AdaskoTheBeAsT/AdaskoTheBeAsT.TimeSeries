@@ -7,10 +7,12 @@ namespace AdaskoTheBeAsT.TimeSeries.Serialization.PerformanceTests;
 [BenchmarkCategory("Baseline")]
 public class WriterGrowthBenchmarks : BenchmarkFixture
 {
-    private BenchmarkDirectory _directory = null!;
-    private TimeSeriesWriter _writer = null!;
-    private (DateTime Date, decimal Value)[] _initial = null!;
-    private (DateTime Date, decimal Value)[] _append = null!;
+#pragma warning disable CS8618 // Initialized in [IterationSetup]
+    private BenchmarkDirectory _directory;
+    private TimeSeriesWriter _writer;
+#pragma warning restore CS8618
+    private (DateTime Date, decimal Value)[] _initial = [];
+    private (DateTime Date, decimal Value)[] _append = [];
 
     [Params(10000, 100000, 1000000)]
     public int ObservationCount { get; set; }

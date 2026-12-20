@@ -90,32 +90,7 @@ public sealed class Part2OptimizationRegressionTests : IDisposable
 
         foreach (var entries in distributions)
         {
-            var span = entries.AsSpan();
-            var probes = BuildProbes(entries);
-
-            foreach (var probe in probes)
-            {
-                var expectedLo = SearchOperations.BinarySearch(span, probe);
-                var actualLo = SearchOperations.InterpolationBinarySearch(span, probe);
-                actualLo.Should().Be(expectedLo);
-
-                if (expectedLo < entries.Length)
-                {
-                    foreach (var endProbe in probes)
-                    {
-                        var expectedHi = endProbe == long.MaxValue
-                            ? entries.Length - 1
-                            : SearchOperations.BinarySearch(span, endProbe + 1) - 1;
-                        if (endProbe < entries[expectedLo].DateTicks)
-                        {
-                            expectedHi = expectedLo - 1;
-                        }
-
-                        var actualHi = SearchOperations.ExponentialUpperBound(span, expectedLo, endProbe);
-                        actualHi.Should().Be(expectedHi);
-                    }
-                }
-            }
+            VerifySearchDistribution(entries);
         }
     }
 
@@ -254,6 +229,42 @@ public sealed class Part2OptimizationRegressionTests : IDisposable
 
     private static RevisionEntry CreateRevision(int releaseDay, int revisionDay, decimal value) =>
         new(BaseDate.AddDays(releaseDay), BaseDate.AddDays(revisionDay), embargoDate: null, RevisionKinds.None, value);
+
+    private static void VerifySearchDistribution(IndexEntry[] entries)
+    {
+        var span = entries.AsSpan();
+        var probes = BuildProbes(entries);
+
+        foreach (var probe in probes)
+        {
+            var expectedLo = SearchOperations.BinarySearch(span, probe);
+            var actualLo = SearchOperations.InterpolationBinarySearch(span, probe);
+            actualLo.Should().Be(expectedLo);
+
+            if (expectedLo < entries.Length)
+            {
+                VerifyExponentialUpperBounds(span, probes, expectedLo);
+            }
+        }
+    }
+
+    private static void VerifyExponentialUpperBounds(ReadOnlySpan<IndexEntry> span, long[] probes, int expectedLo)
+    {
+        var loTicks = span[expectedLo].DateTicks;
+        foreach (var endProbe in probes)
+        {
+            var expectedHi = endProbe == long.MaxValue
+                ? span.Length - 1
+                : SearchOperations.BinarySearch(span, endProbe + 1) - 1;
+            if (endProbe < loTicks)
+            {
+                expectedHi = expectedLo - 1;
+            }
+
+            var actualHi = SearchOperations.ExponentialUpperBound(span, expectedLo, endProbe);
+            actualHi.Should().Be(expectedHi);
+        }
+    }
 
     private static long[] BuildProbes(IndexEntry[] entries)
     {

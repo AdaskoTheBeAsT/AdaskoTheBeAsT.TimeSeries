@@ -12,6 +12,8 @@ namespace AdaskoTheBeAsT.TimeSeries.Serialization.UnitTests.Wal;
 #pragma warning disable SEC0116 // Path tampering - test code
 public sealed class CompactionServiceTests : IDisposable
 {
+    private const string AtbtExtension = ".atbt";
+
     private readonly string _testDirectory;
 
     public CompactionServiceTests()
@@ -136,7 +138,7 @@ public sealed class CompactionServiceTests : IDisposable
         service.ForceCompaction();
 
         // Assert
-        File.Exists(basePath + ".atbt").Should().BeTrue();
+        File.Exists(basePath + AtbtExtension).Should().BeTrue();
     }
 
     [Fact]
@@ -154,7 +156,7 @@ public sealed class CompactionServiceTests : IDisposable
         }
 
         // Act - reopen and verify
-        using var source1 = new MemoryMappedByteSource(basePath + ".atbt");
+        using var source1 = new MemoryMappedByteSource(basePath + AtbtExtension);
         using var reader = new TimeSeriesReader(source1);
 
         // Assert
@@ -226,7 +228,7 @@ public sealed class CompactionServiceTests : IDisposable
         await Task.Delay(500, TestContext.Current.CancellationToken);
 
         // Assert
-        File.Exists(basePath + ".atbt").Should().BeTrue();
+        File.Exists(basePath + AtbtExtension).Should().BeTrue();
     }
 
     [Fact]
@@ -247,7 +249,7 @@ public sealed class CompactionServiceTests : IDisposable
         }
 
         // Assert
-        File.Exists(basePath + ".atbt").Should().BeTrue();
+        File.Exists(basePath + AtbtExtension).Should().BeTrue();
     }
 
     [Fact]
@@ -269,7 +271,7 @@ public sealed class CompactionServiceTests : IDisposable
         service.ForceCompaction();
 
         // Assert
-        using var source2 = new MemoryMappedByteSource(basePath + ".atbt");
+        using var source2 = new MemoryMappedByteSource(basePath + AtbtExtension);
         using var reader = new TimeSeriesReader(source2);
         reader.ObservationCount.Should().Be(3);
     }
@@ -340,7 +342,7 @@ public sealed class CompactionServiceTests : IDisposable
         service.ForceCompaction();
 
         // Assert - should not throw
-        File.Exists(basePath + ".atbt").Should().BeFalse();
+        File.Exists(basePath + AtbtExtension).Should().BeFalse();
     }
 
     [Fact]
@@ -402,7 +404,7 @@ public sealed class CompactionServiceTests : IDisposable
             service.ForceCompaction();
 
             service.TryGetLatestValue(0, out _).Should().BeFalse();
-            using var source = new MemoryMappedByteSource(basePath + ".atbt");
+            using var source = new MemoryMappedByteSource(basePath + AtbtExtension);
             using var reader = new TimeSeriesReader(source);
             reader.ObservationCount.Should().Be(0);
         }
@@ -434,7 +436,7 @@ public sealed class CompactionServiceTests : IDisposable
             service.ForceCompaction();
 
             service.TryGetLatestValue(0, out _).Should().BeFalse();
-            using var source = new MemoryMappedByteSource(basePath + ".atbt");
+            using var source = new MemoryMappedByteSource(basePath + AtbtExtension);
             using var reader = new TimeSeriesReader(source);
             reader.ObservationCount.Should().Be(0);
             reader.GetRevisions(date).Should().BeEmpty();

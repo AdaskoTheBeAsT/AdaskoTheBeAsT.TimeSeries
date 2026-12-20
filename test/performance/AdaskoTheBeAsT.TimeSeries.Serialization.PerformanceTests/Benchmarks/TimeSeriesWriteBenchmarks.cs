@@ -15,12 +15,12 @@ namespace AdaskoTheBeAsT.TimeSeries.Serialization.PerformanceTests;
 public class TimeSeriesWriteBenchmarks : IDisposable
 {
     private readonly List<string> _filesToClean = [];
-    private string _testDirectory = null!;
+    private string _testDirectory = string.Empty;
     private int _fileCounter;
 
-    private (DateTime, decimal)[] _batch100 = null!;
-    private (DateTime, decimal)[] _batch1000 = null!;
-    private (DateTime, decimal)[] _batch10000 = null!;
+    private (DateTime, decimal)[] _batch100 = [];
+    private (DateTime, decimal)[] _batch1000 = [];
+    private (DateTime, decimal)[] _batch10000 = [];
 
     [GlobalSetup]
     public void Setup()
