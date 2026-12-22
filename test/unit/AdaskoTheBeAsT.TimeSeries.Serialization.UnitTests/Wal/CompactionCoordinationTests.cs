@@ -38,20 +38,7 @@ public sealed class CompactionCoordinationTests : IDisposable
         try
         {
             await prepared.Task.WaitAsync(TimeSpan.FromSeconds(10), token);
-            Action[] operations =
-            [
-                () => store.ObservationCount.Should().BeInRange(2, 3),
-                () => store.GetFirst()?.Value.Should().Be(200m),
-                () => store.GetLatest()?.Value.Should().BeOneOf(300m, 400m),
-                () => store.GetRange(date, date.AddDays(3))[0].Value.Should().Be(200m),
-                () => store.GetAll()[0].Value.Should().Be(200m),
-                () =>
-                {
-                    store.TryGetValue(0, out var value).Should().BeTrue();
-                    value.Should().Be(200m);
-                },
-                () => store.Append(date.AddDays(3), 400m),
-            ];
+            var operations = CreatePublicationOperations(store, date);
             using var started = new CountdownEvent(operations.Length);
             workers = operations.Select(operation => Task.Run(
                 () =>
@@ -136,6 +123,34 @@ public sealed class CompactionCoordinationTests : IDisposable
     public void Dispose()
     {
         Directory.Delete(_directory, recursive: true);
+    }
+
+    private static Action[] CreatePublicationOperations(TimeSeriesStore store, DateTime date)
+    {
+        return
+        [
+            () => store.ObservationCount.Should().BeInRange(2, 3),
+            () =>
+            {
+                var first = store.GetFirst();
+                first.Should().NotBeNull();
+                first.Value.Value.Should().Be(200m);
+            },
+            () =>
+            {
+                var latest = store.GetLatest();
+                latest.Should().NotBeNull();
+                latest.Value.Value.Should().BeOneOf(300m, 400m);
+            },
+            () => store.GetRange(date, date.AddDays(3))[0].Value.Should().Be(200m),
+            () => store.GetAll()[0].Value.Should().Be(200m),
+            () =>
+            {
+                store.TryGetValue(0, out var value).Should().BeTrue();
+                value.Should().Be(200m);
+            },
+            () => store.Append(date.AddDays(3), 400m),
+        ];
     }
 
     private static async Task AssertWorkersBlockedAsync(Task[] workers, CancellationToken token)

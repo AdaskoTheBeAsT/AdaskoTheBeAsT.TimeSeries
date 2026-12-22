@@ -118,7 +118,9 @@ public sealed class TimeSeriesWriterTests : IDisposable
         using var source = new MemoryMappedByteSource(filePath);
         using var reader = new TimeSeriesReader(source);
         reader.ObservationCount.Should().Be(1);
-        reader.GetLatest()?.Value.Should().Be(1m);
+        var latest = reader.GetLatest();
+        latest.Should().NotBeNull();
+        latest.Value.Value.Should().Be(1m);
     }
 
     [Fact]

@@ -177,10 +177,12 @@ public sealed class EndToEndTests : IDisposable
         reader.ObservationCount.Should().Be(200);
 
         var first = reader.GetFirst();
-        first?.Value.Should().Be(0m);
+        first.Should().NotBeNull();
+        first.Value.Value.Should().Be(0m);
 
         var last = reader.GetLatest();
-        last?.Value.Should().Be(199m);
+        last.Should().NotBeNull();
+        last.Value.Value.Should().Be(199m);
     }
 
     [Fact]

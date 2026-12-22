@@ -1,0 +1,9 @@
+<Project>
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../../'))" />
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>false</IsTestProject>
+    <IsPerformanceProject Condition="'$(IsPerformanceProject)' == ''">true</IsPerformanceProject>
+    <NoWarn>$(NoWarn);CC0022;CC0057;CC0091;MA0004</NoWarn>
+  </PropertyGroup>
+</Project>
