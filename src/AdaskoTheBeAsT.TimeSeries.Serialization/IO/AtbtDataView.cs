@@ -15,7 +15,6 @@ public unsafe class AtbtDataView : IDisposable
 {
     private readonly IAtbtByteSource _source;
     private readonly byte* _basePointer;
-    private readonly long _length;
 
     private readonly AtbtHeader* _header;
     private readonly long _footerOffset;
@@ -37,9 +36,9 @@ public unsafe class AtbtDataView : IDisposable
 
         try
         {
-            _length = source.Length;
+            Length = source.Length;
 
-            if (_length < AtbtConstants.HeaderSize + AtbtConstants.FooterSize)
+            if (Length < AtbtConstants.HeaderSize + AtbtConstants.FooterSize)
             {
                 throw new InvalidDataException("Data is too small to be a valid ATBT payload.");
             }
@@ -66,7 +65,7 @@ public unsafe class AtbtDataView : IDisposable
     /// <summary>
     /// Gets the payload size in bytes.
     /// </summary>
-    public long Length => _length;
+    public long Length { get; }
 
     /// <summary>
     /// Gets the header.
@@ -129,7 +128,7 @@ public unsafe class AtbtDataView : IDisposable
         var indexOffset = _header->IndexOffset;
         var indexPtr = _basePointer + indexOffset;
         var count = *(int*)indexPtr;
-        if (count < 0 || ((long)count * AtbtConstants.IndexEntrySize) > _length - (indexOffset + 4))
+        if (count < 0 || ((long)count * AtbtConstants.IndexEntrySize) > Length - (indexOffset + 4))
         {
             throw new InvalidDataException("ATBT index count exceeds payload bounds.");
         }
@@ -149,7 +148,7 @@ public unsafe class AtbtDataView : IDisposable
         var valuesOffset = _header->ValuesOffset;
         if (observationCount < 0
             || observationCount > int.MaxValue
-            || (observationCount * AtbtConstants.ValueEntrySize) > _length - valuesOffset)
+            || (observationCount * AtbtConstants.ValueEntrySize) > Length - valuesOffset)
         {
             throw new InvalidDataException("ATBT observation count exceeds payload bounds.");
         }
@@ -339,7 +338,7 @@ public unsafe class AtbtDataView : IDisposable
     private RevisionIndexCache GetOrBuildRevisionIndex()
     {
         var revisionsPtr = _basePointer + _header->RevisionsOffset;
-        var endPtr = _basePointer + _length;
+        var endPtr = _basePointer + Length;
         var groupCount = *(int*)revisionsPtr;
         if (groupCount < 0)
         {
@@ -382,7 +381,7 @@ public unsafe class AtbtDataView : IDisposable
         }
 
         var built = new RevisionIndexCache(entries, isSorted);
-        var existing = Interlocked.CompareExchange(ref _revisionIndex, built, null);
+        var existing = Interlocked.CompareExchange(ref _revisionIndex, built, comparand: null);
         return existing ?? built;
     }
 
@@ -400,7 +399,7 @@ public unsafe class AtbtDataView : IDisposable
 
     private long ValidateFooterAndHeader()
     {
-        if (_footerOffset < AtbtConstants.HeaderSize || _footerOffset > _length - AtbtConstants.FooterSize)
+        if (_footerOffset < AtbtConstants.HeaderSize || _footerOffset > Length - AtbtConstants.FooterSize)
         {
             throw new InvalidDataException("ATBT footer offset is outside payload bounds.");
         }
@@ -429,13 +428,13 @@ public unsafe class AtbtDataView : IDisposable
     private void ValidateIndexSection()
     {
         var indexOffset = _header->IndexOffset;
-        if (indexOffset < AtbtConstants.HeaderSize || indexOffset > _length - sizeof(int))
+        if (indexOffset < AtbtConstants.HeaderSize || indexOffset > Length - sizeof(int))
         {
             throw new InvalidDataException("ATBT index offset is outside payload bounds.");
         }
 
         var indexCount = *(int*)(_basePointer + indexOffset);
-        if (indexCount < 0 || ((long)indexCount * AtbtConstants.IndexEntrySize) > _length - (indexOffset + sizeof(int)))
+        if (indexCount < 0 || ((long)indexCount * AtbtConstants.IndexEntrySize) > Length - (indexOffset + sizeof(int)))
         {
             throw new InvalidDataException("ATBT index section exceeds payload bounds.");
         }
@@ -445,8 +444,8 @@ public unsafe class AtbtDataView : IDisposable
     {
         var valuesOffset = _header->ValuesOffset;
         if (valuesOffset < AtbtConstants.HeaderSize
-            || valuesOffset > _length
-            || (observationCount * AtbtConstants.ValueEntrySize) > _length - valuesOffset)
+            || valuesOffset > Length
+            || (observationCount * AtbtConstants.ValueEntrySize) > Length - valuesOffset)
         {
             throw new InvalidDataException("ATBT values section exceeds payload bounds.");
         }
@@ -455,7 +454,7 @@ public unsafe class AtbtDataView : IDisposable
     private void ValidateRevisionsSection()
     {
         var revisionsOffset = _header->RevisionsOffset;
-        if (revisionsOffset < AtbtConstants.HeaderSize || revisionsOffset > _length - sizeof(int))
+        if (revisionsOffset < AtbtConstants.HeaderSize || revisionsOffset > Length - sizeof(int))
         {
             throw new InvalidDataException("ATBT revisions offset is outside payload bounds.");
         }

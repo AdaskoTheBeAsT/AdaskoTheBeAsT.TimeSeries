@@ -38,7 +38,7 @@ public class AtbtHeaderTests
     public void Constructor_ShouldSetFlags()
     {
         // Arrange
-        var expectedFlags = AtbtFeatures.HasIndex | AtbtFeatures.IsSorted;
+        const AtbtFeatures expectedFlags = AtbtFeatures.HasIndex | AtbtFeatures.IsSorted;
 
         // Act
         var header = new AtbtHeader(

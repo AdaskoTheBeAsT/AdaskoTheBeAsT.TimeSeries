@@ -9,7 +9,7 @@ public class RevisionFlagsTests
     public void None_ShouldBeZero()
     {
         // Arrange & Act
-        var flags = RevisionKinds.None;
+        const RevisionKinds flags = RevisionKinds.None;
 
         // Assert
         ((int)flags).Should().Be(0);
@@ -19,7 +19,7 @@ public class RevisionFlagsTests
     public void ReleaseDeleted_ShouldBeBit0()
     {
         // Arrange & Act
-        var flags = RevisionKinds.ReleaseDeleted;
+        const RevisionKinds flags = RevisionKinds.ReleaseDeleted;
 
         // Assert
         ((int)flags).Should().Be(1);
@@ -29,7 +29,7 @@ public class RevisionFlagsTests
     public void EmbargoDateSet_ShouldBeBit1()
     {
         // Arrange & Act
-        var flags = RevisionKinds.EmbargoDateSet;
+        const RevisionKinds flags = RevisionKinds.EmbargoDateSet;
 
         // Assert
         ((int)flags).Should().Be(2);
@@ -39,7 +39,7 @@ public class RevisionFlagsTests
     public void CombinedFlags_ShouldWorkCorrectly()
     {
         // Arrange & Act
-        var flags = RevisionKinds.ReleaseDeleted | RevisionKinds.EmbargoDateSet;
+        const RevisionKinds flags = RevisionKinds.ReleaseDeleted | RevisionKinds.EmbargoDateSet;
 
         // Assert
         flags.HasFlag(RevisionKinds.ReleaseDeleted).Should().BeTrue();

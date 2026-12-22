@@ -108,7 +108,7 @@ public sealed class NbpDataLoadTests : IDisposable
             return;
         }
 
-        _output.WriteLine($"Date range: {allRates[0].Date:yyyy-MM-dd} to {allRates[^1].Date:yyyy-MM-dd}");
+        _output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"Date range: {allRates[0].Date:yyyy-MM-dd} to {allRates[^1].Date:yyyy-MM-dd}"));
         allRates[0].Date.Year.Should().Be(1984, "Series should start from 1984");
 
         // Step 4: Write directly using TimeSeriesWriter (best for bulk historical data)
@@ -132,16 +132,16 @@ public sealed class NbpDataLoadTests : IDisposable
         var first = reader.GetFirst();
         first.Should().NotBeNull();
         first.Value.Date.Year.Should().Be(1984);
-        _output.WriteLine($"First observation: {first.Value.Date:yyyy-MM-dd} = {first.Value.Value:F4} PLN/USD");
+        _output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"First observation: {first.Value.Date:yyyy-MM-dd} = {first.Value.Value:F4} PLN/USD"));
 
         var last = reader.GetLatest();
         last.Should().NotBeNull();
-        _output.WriteLine($"Last observation: {last.Value.Date:yyyy-MM-dd} = {last.Value.Value:F4} PLN/USD");
+        _output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"Last observation: {last.Value.Date:yyyy-MM-dd} = {last.Value.Value:F4} PLN/USD"));
 
         // Step 6: Output statistics
         var fileInfo = new FileInfo(atbtPath);
-        _output.WriteLine($"File size: {fileInfo.Length:N0} bytes ({fileInfo.Length / 1024.0:F1} KB)");
-        _output.WriteLine($"Bytes per observation: {(double)fileInfo.Length / allRates.Count:F1}");
+        _output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"File size: {fileInfo.Length:N0} bytes ({fileInfo.Length / 1024.0:F1} KB)"));
+        _output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"Bytes per observation: {(double)fileInfo.Length / allRates.Count:F1}"));
 
         // Verify some key historical moments
         VerifyHistoricalRate(reader, new DateTime(1990, 1, 2, 0, 0, 0, DateTimeKind.Utc), "Post-communist transition");
@@ -171,7 +171,7 @@ public sealed class NbpDataLoadTests : IDisposable
 
         var allRates = new List<(DateTime Date, decimal Rate)>();
 
-        foreach (var file in jsonFiles.OrderBy(f => f, StringComparer.Ordinal))
+        foreach (var file in jsonFiles.Order(StringComparer.Ordinal))
         {
             var rates = LoadNbpJsonFile(file);
             allRates.AddRange(rates);
@@ -185,7 +185,7 @@ public sealed class NbpDataLoadTests : IDisposable
             .ToList();
 
         _output.WriteLine($"Total unique rates: {uniqueRates.Count}");
-        _output.WriteLine($"Date range: {uniqueRates[0].Date:yyyy-MM-dd} to {uniqueRates[^1].Date:yyyy-MM-dd}");
+        _output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"Date range: {uniqueRates[0].Date:yyyy-MM-dd} to {uniqueRates[^1].Date:yyyy-MM-dd}"));
 
         using var store = new TimeSeriesStore(
             Path.Combine(_testDirectory, "nbp_json_test"),
@@ -194,7 +194,7 @@ public sealed class NbpDataLoadTests : IDisposable
         var observations = uniqueRates.Select(r => (r.Date, r.Rate)).ToArray();
         store.AppendBatch(observations.AsSpan());
 
-        uniqueRates.Count.Should().BeGreaterThan(0);
+        uniqueRates.Count.Should().BePositive();
         _output.WriteLine($"Successfully stored {uniqueRates.Count} observations using TimeSeriesStore");
     }
 
@@ -215,7 +215,7 @@ public sealed class NbpDataLoadTests : IDisposable
         }
 
         _output.WriteLine($"Loaded {excelRates.Count} rates from Excel files");
-        _output.WriteLine($"Date range: {excelRates[0].Date:yyyy-MM-dd} to {excelRates[^1].Date:yyyy-MM-dd}");
+        _output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"Date range: {excelRates[0].Date:yyyy-MM-dd} to {excelRates[^1].Date:yyyy-MM-dd}"));
 
         // Verify 1984 data exists
         var rates1984 = excelRates.Where(r => r.Date.Year == 1984).ToList();
@@ -223,17 +223,17 @@ public sealed class NbpDataLoadTests : IDisposable
 
         if (rates1984.Count > 0)
         {
-            _output.WriteLine($"First 1984 rate: {rates1984[0].Date:yyyy-MM-dd} = {rates1984[0].Rate}");
+            _output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"First 1984 rate: {rates1984[0].Date:yyyy-MM-dd} = {rates1984[0].Rate}"));
             rates1984[0].Date.Year.Should().Be(1984);
         }
 
-        excelRates.Count.Should().BeGreaterThan(0);
+        excelRates.Count.Should().BePositive();
 
         // Show sample rates per year
         foreach (var yearGroup in excelRates.GroupBy(r => r.Date.Year).OrderBy(g => g.Key))
         {
-            var first = yearGroup.First();
-            _output.WriteLine($"  {yearGroup.Key}: {yearGroup.Count()} rates, first: {first.Date:MM-dd} = {first.Rate:F4}");
+            var (date, rate) = yearGroup.First();
+            _output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"  {yearGroup.Key}: {yearGroup.Count()} rates, first: {date:MM-dd} = {rate:F4}"));
         }
     }
 
@@ -268,13 +268,13 @@ public sealed class NbpDataLoadTests : IDisposable
         var rangeResult = reader.GetRange(startDate, endDate);
         var expectedCount = allRates.Count(r => r.Date >= startDate && r.Date <= endDate);
 
-        rangeResult.Length.Should().Be(expectedCount);
+        rangeResult.Should().HaveCount(expectedCount);
         _output.WriteLine($"Range query 2023: {rangeResult.Length} observations");
 
         if (rangeResult.Length > 0)
         {
-            _output.WriteLine($"First in range: {rangeResult[0].Date:yyyy-MM-dd} = {rangeResult[0].Value}");
-            _output.WriteLine($"Last in range: {rangeResult[^1].Date:yyyy-MM-dd} = {rangeResult[^1].Value}");
+            _output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"First in range: {rangeResult[0].Date:yyyy-MM-dd} = {rangeResult[0].Value}"));
+            _output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"Last in range: {rangeResult[^1].Date:yyyy-MM-dd} = {rangeResult[^1].Value}"));
         }
     }
 
@@ -311,11 +311,11 @@ public sealed class NbpDataLoadTests : IDisposable
         {
             count++;
             sum += entry.Value;
-            _output.WriteLine($"  {entry.Date:yyyy-MM-dd}: {entry.Value:F4}");
+            _output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"  {entry.Date:yyyy-MM-dd}: {entry.Value:F4}"));
         }
 
         count.Should().Be(10);
-        _output.WriteLine($"Average of last 10: {sum / count:F4}");
+        _output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"Average of last 10: {sum / count:F4}"));
     }
 
     [Fact]
@@ -346,7 +346,7 @@ public sealed class NbpDataLoadTests : IDisposable
 #pragma warning disable S2245 // Deterministic PRNG seed for non-cryptographic binary search test indices.
         var random = new Random(42);
 #pragma warning restore S2245
-        var searchCount = 10000;
+        const int searchCount = 10000;
         var sw = System.Diagnostics.Stopwatch.StartNew();
 
         for (var i = 0; i < searchCount; i++)
@@ -359,8 +359,8 @@ public sealed class NbpDataLoadTests : IDisposable
 
         sw.Stop();
 
-        _output.WriteLine($"Performed {searchCount} binary searches in {sw.ElapsedMilliseconds}ms");
-        _output.WriteLine($"Average: {sw.Elapsed.TotalMicroseconds / searchCount:F2}us per search");
+        _output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"Performed {searchCount} binary searches in {sw.ElapsedMilliseconds}ms"));
+        _output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"Average: {sw.Elapsed.TotalMicroseconds / searchCount:F2}us per search"));
         _output.WriteLine($"Dataset size: {allRates.Count} entries");
     }
 
@@ -403,13 +403,15 @@ public sealed class NbpDataLoadTests : IDisposable
 
     private static List<(DateTime Date, decimal Rate)> LoadAllRatesLimited(string[] jsonFiles, int maxCount = 900)
     {
-        return jsonFiles
-            .SelectMany(LoadNbpJsonFile)
-            .GroupBy(r => r.Date)
-            .Select(g => g.First())
-            .OrderBy(r => r.Date)
-            .Take(maxCount)
-            .ToList();
+        return
+        [
+            .. jsonFiles
+                .SelectMany(LoadNbpJsonFile)
+                .GroupBy(r => r.Date)
+                .Select(g => g.First())
+                .OrderBy(r => r.Date)
+                .Take(maxCount),
+        ];
     }
 
     private static bool TryParseDate(string dateStr, out DateTime date)
@@ -442,16 +444,11 @@ public sealed class NbpDataLoadTests : IDisposable
         }
 
         // Try general parse
-        if (DateTime.TryParse(
+        return DateTime.TryParse(
             dateStr,
             CultureInfo.InvariantCulture,
             DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
-            out date))
-        {
-            return true;
-        }
-
-        return false;
+            out date);
     }
 
     private static int FindUsdColumn(System.Data.DataTable table, out int dataStartRow)
@@ -526,18 +523,20 @@ public sealed class NbpDataLoadTests : IDisposable
             return [];
         }
 
-        return jsonFiles
-            .SelectMany(LoadNbpJsonFile)
-            .GroupBy(r => r.Date.Date)
-            .Select(g => g.First())
-            .OrderBy(r => r.Date)
-            .ToList();
+        return
+        [
+            .. jsonFiles
+                .SelectMany(LoadNbpJsonFile)
+                .GroupBy(r => r.Date.Date)
+                .Select(g => g.First())
+                .OrderBy(r => r.Date),
+        ];
     }
 
     private List<(DateTime Date, decimal Rate)> LoadAllExcelRates()
     {
         var xlsFiles = Directory.GetFiles(_contentDirectory, "archiwum_tab_a_*.xls")
-            .OrderBy(f => f, StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
             .ToArray();
 
         if (xlsFiles.Length == 0)
@@ -562,11 +561,13 @@ public sealed class NbpDataLoadTests : IDisposable
             }
         }
 
-        return allRates
-            .GroupBy(r => r.Date.Date)
-            .Select(g => g.First())
-            .OrderBy(r => r.Date)
-            .ToList();
+        return
+        [
+            .. allRates
+                .GroupBy(r => r.Date.Date)
+                .Select(g => g.First())
+                .OrderBy(r => r.Date),
+        ];
     }
 
     private List<(DateTime Date, decimal Rate)> LoadNbpExcelFile(string filePath)
@@ -632,8 +633,8 @@ public sealed class NbpDataLoadTests : IDisposable
         var index = reader.FindIndex(targetDate);
         if (index >= 0)
         {
-            var entry = reader.GetAt(index);
-            _output.WriteLine($"{eventName} ({targetDate:yyyy-MM-dd}): {entry.Value:F4} PLN/USD");
+            var (_, value) = reader.GetAt(index);
+            _output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{eventName} ({targetDate:yyyy-MM-dd}): {value:F4} PLN/USD"));
         }
         else
         {
@@ -641,7 +642,7 @@ public sealed class NbpDataLoadTests : IDisposable
             var closest = reader.GetRange(targetDate.AddDays(-7), targetDate.AddDays(7));
             if (closest.Length > 0)
             {
-                _output.WriteLine($"{eventName} (closest to {targetDate:yyyy-MM-dd}): {closest[0].Date:yyyy-MM-dd} = {closest[0].Value:F4} PLN/USD");
+                _output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{eventName} (closest to {targetDate:yyyy-MM-dd}): {closest[0].Date:yyyy-MM-dd} = {closest[0].Value:F4} PLN/USD"));
             }
         }
     }

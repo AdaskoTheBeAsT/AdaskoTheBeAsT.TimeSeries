@@ -13,7 +13,7 @@ public sealed unsafe class MemoryMappedByteSource : IAtbtByteSource
     private readonly FileStream _stream;
     private readonly MemoryMappedFile _mmf;
     private readonly MemoryMappedViewAccessor _accessor;
-    private unsafe byte* _pointer;
+    private byte* _pointer;
     private bool _pointerAcquired;
     private bool _disposed;
 
@@ -71,7 +71,7 @@ public sealed unsafe class MemoryMappedByteSource : IAtbtByteSource
     public long Length { get; }
 
     /// <inheritdoc />
-    public unsafe byte* AcquirePointer()
+    public byte* AcquirePointer()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 

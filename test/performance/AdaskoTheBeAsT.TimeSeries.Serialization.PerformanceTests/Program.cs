@@ -15,7 +15,7 @@ public static class Program
         var argList = args.ToList();
         if (argList.Remove("--crash-worker"))
         {
-            CrashValidation.RunWorker(argList.ToArray());
+            CrashValidation.RunWorker([.. argList]);
             return 0;
         }
 
@@ -46,7 +46,7 @@ public static class Program
         }
 
         var listing = argList.Contains("--list") || argList.Contains("--help");
-        var summaries = BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(argList.ToArray(), config).ToArray();
+        var summaries = BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run([.. argList], config).ToArray();
         return (!listing && summaries.Length == 0) || summaries.Any(s => s.HasCriticalValidationErrors
             || s.Reports.Any(r => !r.Success)) ? 1 : 0;
     }

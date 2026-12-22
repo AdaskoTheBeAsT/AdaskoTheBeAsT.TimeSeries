@@ -83,7 +83,8 @@ public sealed class CompactionReaderTests : IDisposable
                     throw new IOException("Injected pre-publication failure.");
                 }
             };
-            Assert.Throws<IOException>(service.ForceCompaction);
+            var forceCompaction = service.ForceCompaction;
+            forceCompaction.Should().Throw<IOException>();
             service.PersistedReader.Should().BeSameAs(reader);
             service.TryGetLatestValue(0, out var first).Should().BeTrue();
             service.TryGetLatestValue(1, out var second).Should().BeTrue();
@@ -98,7 +99,7 @@ public sealed class CompactionReaderTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task PublicationAndDisposal_ShouldDrainBorrowersBeforeRetirement(bool dispose)
+    public async Task PublicationAndDisposal_ShouldDrainBorrowersBeforeRetirementAsync(bool dispose)
     {
         using var service = CreateService();
         service.AddValue(0, DateTime.UnixEpoch, 100m);
@@ -115,7 +116,7 @@ public sealed class CompactionReaderTests : IDisposable
                 {
                     var reader = service.PersistedReader ?? throw new InvalidOperationException("Expected persisted reader.");
                     borrowed.SetResult();
-                    if (!resume.Wait(TimeSpan.FromSeconds(10)))
+                    if (!resume.Wait(TimeSpan.FromSeconds(10), token))
                     {
                         throw new TimeoutException("Reader test timed out.");
                     }
@@ -125,7 +126,7 @@ public sealed class CompactionReaderTests : IDisposable
                 }
             },
             token);
-        Task retirement = Task.CompletedTask;
+        var retirement = Task.CompletedTask;
         try
         {
             await borrowed.Task.WaitAsync(TimeSpan.FromSeconds(10), token);
@@ -144,7 +145,8 @@ public sealed class CompactionReaderTests : IDisposable
                 },
                 token);
             await started.Task.WaitAsync(TimeSpan.FromSeconds(10), token);
-            await Assert.ThrowsAsync<TimeoutException>(() => retirement.WaitAsync(TimeSpan.FromMilliseconds(100), token));
+            var waitForRetirement = () => retirement.WaitAsync(TimeSpan.FromMilliseconds(100), token);
+            await waitForRetirement.Should().ThrowAsync<TimeoutException>();
             resume.Set();
             await read.WaitAsync(TimeSpan.FromSeconds(10), token);
             await retirement.WaitAsync(TimeSpan.FromSeconds(10), token);
@@ -176,7 +178,7 @@ public sealed class CompactionReaderTests : IDisposable
 
         using (var stream = OpenExclusively(BasePath + AtbtExtension))
         {
-            stream.Length.Should().BeGreaterThan(0);
+            stream.Length.Should().BePositive();
         }
 
         using (var reopened = CreateService())
@@ -186,7 +188,7 @@ public sealed class CompactionReaderTests : IDisposable
         }
 
         using var released = OpenExclusively(BasePath + AtbtExtension);
-        released.Length.Should().BeGreaterThan(0);
+        released.Length.Should().BePositive();
     }
 
     [Fact]
@@ -194,14 +196,15 @@ public sealed class CompactionReaderTests : IDisposable
     {
         var path = BasePath + AtbtExtension;
         File.WriteAllBytes(path, new byte[AtbtConstants.HeaderSize + AtbtConstants.FooterSize]);
-        Assert.Throws<InvalidDataException>(() =>
+        var createService = () =>
         {
             using var service = CreateService();
-        });
+        };
+        createService.Should().Throw<InvalidDataException>();
         using var data = OpenExclusively(path);
         using var wal = OpenExclusively(BasePath + ".wal");
-        data.Length.Should().BeGreaterThan(0);
-        wal.Length.Should().BeGreaterThan(0);
+        data.Length.Should().BePositive();
+        wal.Length.Should().BePositive();
     }
 
     [Fact]
@@ -221,11 +224,15 @@ public sealed class CompactionReaderTests : IDisposable
                     File.WriteAllBytes(pending[0], new byte[AtbtConstants.HeaderSize + AtbtConstants.FooterSize]);
                 }
             };
-            Assert.Throws<InvalidDataException>(service.ForceCompaction);
-            Assert.Throws<InvalidOperationException>(() => service.TryGetLatestValue(0, out _));
-            Assert.Throws<InvalidOperationException>(() => service.AddValue(2, DateTime.UnixEpoch, 300m));
-            Assert.Throws<InvalidOperationException>(service.ForceCompaction);
-            Assert.Throws<InvalidOperationException>(() => service.WriteCheckpoint());
+            var forceCompaction = service.ForceCompaction;
+            forceCompaction.Should().Throw<InvalidDataException>();
+            var tryGetLatestValue = () => service.TryGetLatestValue(0, out _);
+            tryGetLatestValue.Should().Throw<InvalidOperationException>();
+            var addValue = () => service.AddValue(2, DateTime.UnixEpoch, 300m);
+            addValue.Should().Throw<InvalidOperationException>();
+            forceCompaction.Should().Throw<InvalidOperationException>();
+            var writeCheckpoint = () => service.WriteCheckpoint();
+            writeCheckpoint.Should().Throw<InvalidOperationException>();
         }
 
         using (var wal = new WalFile(BasePath + ".wal"))
@@ -234,12 +241,13 @@ public sealed class CompactionReaderTests : IDisposable
         }
 
         // The prepared digest deliberately no longer matches the corrupt output.
-        Assert.Throws<InvalidDataException>(() =>
+        var reopen = () =>
         {
             using var reopened = CreateService();
-        });
+        };
+        reopen.Should().Throw<InvalidDataException>();
         using var released = OpenExclusively(BasePath + AtbtExtension);
-        released.Length.Should().BeGreaterThan(0);
+        released.Length.Should().BePositive();
     }
 
     public void Dispose()
@@ -251,7 +259,8 @@ public sealed class CompactionReaderTests : IDisposable
     {
         if (dispose)
         {
-            Assert.Throws<ObjectDisposedException>(() => service.TryGetLatestValue(0, out _));
+            var tryGetLatestValue = () => service.TryGetLatestValue(0, out _);
+            tryGetLatestValue.Should().Throw<ObjectDisposedException>();
         }
         else
         {

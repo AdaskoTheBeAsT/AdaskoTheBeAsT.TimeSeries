@@ -121,13 +121,14 @@ end_of_line = crlf
 dotnet_style_prefer_simplified_boolean_expressions = true:suggestion
 dotnet_style_prefer_simplified_interpolation = true:suggestion
 dotnet_style_prefer_collection_expression = when_types_loosely_match:suggestion
-dotnet_style_namespace_match_folder = true:suggestion
+dotnet_style_namespace_match_folder = false:none
 dotnet_style_allow_multiple_blank_lines_experimental = true:warning
 dotnet_style_allow_statement_immediately_after_block_experimental = false:suggestion
 ###############################
 # C# Coding Conventions       #
 ###############################
 [*.cs]
+dotnet_diagnostic.CC0037.severity = none
 # var preferences
 csharp_style_var_for_built_in_types = true:suggestion
 csharp_style_var_when_type_is_apparent = true:suggestion

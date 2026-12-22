@@ -62,7 +62,7 @@ public sealed class TimeSeriesWriter : IDisposable
         _valueBuffer = new byte[AtbtConstants.ValueEntrySize];
         _indexBuffer = new byte[AtbtConstants.IndexEntrySize];
         _footerBuffer = new byte[AtbtConstants.FooterSize];
-        _revisions = new Dictionary<long, List<RevisionEntry>>();
+        _revisions = [];
         _runningChecksum = new Crc64();
 
         if (!createNew && !File.Exists(filePath))
@@ -489,9 +489,9 @@ public sealed class TimeSeriesWriter : IDisposable
     private void InitializeNewFile(int capacity)
     {
         _currentCapacity = capacity;
-        long metadataOffset = AtbtConstants.HeaderSize;
-        var metadataLength = 0;
-        var indexOffset = metadataOffset + metadataLength;
+        const long metadataOffset = AtbtConstants.HeaderSize;
+        const int metadataLength = 0;
+        const long indexOffset = metadataOffset + metadataLength;
         var valuesOffset = checked(indexOffset + 4 + ((long)capacity * AtbtConstants.IndexEntrySize));
         var footerOffset = checked(valuesOffset + ((long)capacity * AtbtConstants.ValueEntrySize));
 
@@ -701,9 +701,9 @@ public sealed class TimeSeriesWriter : IDisposable
 #pragma warning restore MA0051
     {
         var existingCount = checked((int)_currentObservationCount);
-        long metadataOffset = AtbtConstants.HeaderSize;
-        var metadataLength = 0;
-        var indexOffset = metadataOffset + metadataLength;
+        const long metadataOffset = AtbtConstants.HeaderSize;
+        const int metadataLength = 0;
+        const long indexOffset = metadataOffset + metadataLength;
         var valuesOffset = checked(indexOffset + 4 + ((long)newCapacity * AtbtConstants.IndexEntrySize));
         var valuesEndOffset = checked(valuesOffset + ((long)newCapacity * AtbtConstants.ValueEntrySize));
 
@@ -842,8 +842,8 @@ public sealed class TimeSeriesWriter : IDisposable
         int existingCount,
         Crc64 newChecksum)
     {
-        var chunkValuesBytes = GrowthChunkObservations * AtbtConstants.ValueEntrySize;
-        var chunkIndexBytes = GrowthChunkObservations * AtbtConstants.IndexEntrySize;
+        const int chunkValuesBytes = GrowthChunkObservations * AtbtConstants.ValueEntrySize;
+        const int chunkIndexBytes = GrowthChunkObservations * AtbtConstants.IndexEntrySize;
         var valueBuffer = ArrayPool<byte>.Shared.Rent(chunkValuesBytes);
         var indexBuffer = ArrayPool<byte>.Shared.Rent(chunkIndexBytes);
 

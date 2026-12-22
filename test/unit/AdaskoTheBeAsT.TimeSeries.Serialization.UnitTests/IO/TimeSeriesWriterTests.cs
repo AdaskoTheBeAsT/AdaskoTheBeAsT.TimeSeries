@@ -55,7 +55,7 @@ public sealed class TimeSeriesWriterTests : IDisposable
     {
         // Act
 #pragma warning disable CS8625 // Intentionally passing null to verify ArgumentException.
-        var act = () => new TimeSeriesWriter(null, createNew: true);
+        var act = () => new TimeSeriesWriter(filePath: null, createNew: true);
 #pragma warning restore CS8625
 
         // Assert
@@ -132,13 +132,11 @@ public sealed class TimeSeriesWriterTests : IDisposable
         const decimal value = 123.456m;
 
         // Act
-        using (var writer = new TimeSeriesWriter(filePath, createNew: true))
-        {
-            writer.Append(date, value);
+        using var writer = new TimeSeriesWriter(filePath, createNew: true);
+        writer.Append(date, value);
 
-            // Assert
-            writer.ObservationCount.Should().Be(1);
-        }
+        // Assert
+        writer.ObservationCount.Should().Be(1);
     }
 
     [Fact]
@@ -149,16 +147,14 @@ public sealed class TimeSeriesWriterTests : IDisposable
         var baseDate = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
         // Act
-        using (var writer = new TimeSeriesWriter(filePath, createNew: true))
+        using var writer = new TimeSeriesWriter(filePath, createNew: true);
+        for (var i = 0; i < 10; i++)
         {
-            for (var i = 0; i < 10; i++)
-            {
-                writer.Append(baseDate.AddDays(i), i * 100m);
-            }
-
-            // Assert
-            writer.ObservationCount.Should().Be(10);
+            writer.Append(baseDate.AddDays(i), i * 100m);
         }
+
+        // Assert
+        writer.ObservationCount.Should().Be(10);
     }
 
     [Fact]
@@ -172,13 +168,11 @@ public sealed class TimeSeriesWriterTests : IDisposable
             .ToArray();
 
         // Act
-        using (var writer = new TimeSeriesWriter(filePath, createNew: true))
-        {
-            writer.AppendBatch(observations.AsSpan());
+        using var writer = new TimeSeriesWriter(filePath, createNew: true);
+        writer.AppendBatch(observations.AsSpan());
 
-            // Assert
-            writer.ObservationCount.Should().Be(100);
-        }
+        // Assert
+        writer.ObservationCount.Should().Be(100);
     }
 
     [Fact]
@@ -189,13 +183,11 @@ public sealed class TimeSeriesWriterTests : IDisposable
         ReadOnlySpan<(DateTime, decimal)> emptySpan = [];
 
         // Act
-        using (var writer = new TimeSeriesWriter(filePath, createNew: true))
-        {
-            writer.AppendBatch(emptySpan);
+        using var writer = new TimeSeriesWriter(filePath, createNew: true);
+        writer.AppendBatch(emptySpan);
 
-            // Assert
-            writer.ObservationCount.Should().Be(0);
-        }
+        // Assert
+        writer.ObservationCount.Should().Be(0);
     }
 
     [Fact]
@@ -208,13 +200,11 @@ public sealed class TimeSeriesWriterTests : IDisposable
             .Select(i => (baseDate.AddDays(i), (decimal)(i * 5)));
 
         // Act
-        using (var writer = new TimeSeriesWriter(filePath, createNew: true))
-        {
-            writer.AppendBatch(observations);
+        using var writer = new TimeSeriesWriter(filePath, createNew: true);
+        writer.AppendBatch(observations);
 
-            // Assert
-            writer.ObservationCount.Should().Be(50);
-        }
+        // Assert
+        writer.ObservationCount.Should().Be(50);
     }
 
     [Fact]
@@ -371,7 +361,7 @@ public sealed class TimeSeriesWriterTests : IDisposable
         file.RevisionGroupCount.Should().Be(1);
 
         var revisions = file.GetRevisions(observationDate);
-        revisions.Should().HaveCount(1);
+        revisions.Should().ContainSingle();
         revisions[0].Value.Should().Be(123.456m);
         revisions[0].ReleaseDate.Should().Be(releaseDate);
     }

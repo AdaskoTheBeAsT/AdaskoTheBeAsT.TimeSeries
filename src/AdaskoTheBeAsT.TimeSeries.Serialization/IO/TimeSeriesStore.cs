@@ -116,7 +116,7 @@ public sealed class TimeSeriesStore : IDisposable
         {
             _compactionService.ThrowIfUnavailable();
             var reader = _compactionService.PersistedReader;
-            if (reader != null && reader.ObservationCount > 0)
+            if (reader?.ObservationCount > 0)
             {
                 return reader.GetFirst();
             }

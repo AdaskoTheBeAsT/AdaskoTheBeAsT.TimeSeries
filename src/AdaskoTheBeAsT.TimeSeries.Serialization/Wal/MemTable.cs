@@ -417,7 +417,7 @@ public sealed class MemTable : IDisposable
             var revisionsSnapshot = new Dictionary<int, IReadOnlyList<RevisionEntry>>(_revisions.Count);
             foreach (var (idx, bucket) in _revisions)
             {
-                revisionsSnapshot[idx] = bucket.Entries.ToArray();
+                revisionsSnapshot[idx] = [.. bucket.Entries];
             }
 
             return new MemTableSnapshot(
@@ -752,10 +752,7 @@ public sealed class MemTable : IDisposable
                 }
             }
 
-            foreach (var entry in memMatches.Values)
-            {
-                results.Add(entry);
-            }
+            results.AddRange(memMatches.Values);
 
             var array = results.ToArray();
             Array.Sort(array, static (a, b) => a.Date.Ticks.CompareTo(b.Date.Ticks));
@@ -1566,7 +1563,7 @@ public sealed class MemTable : IDisposable
 
             if (IsNonIncreasing)
             {
-                return Entries.ToArray();
+                return [.. Entries];
             }
 
             var span = CollectionsMarshal.AsSpan(Entries);
@@ -1581,7 +1578,7 @@ public sealed class MemTable : IDisposable
                 return reversed;
             }
 
-            return Entries.OrderByDescending(r => r.RevisionDateTicks).ToArray();
+            return [.. Entries.OrderByDescending(r => r.RevisionDateTicks)];
         }
     }
 }

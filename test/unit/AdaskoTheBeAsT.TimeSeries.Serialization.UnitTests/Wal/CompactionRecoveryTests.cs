@@ -36,7 +36,7 @@ public sealed class CompactionRecoveryTests : IDisposable
         var path = Path.Combine(_directory, "interrupted");
         var options = CreateOptions(protectedWal);
         var date = new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-        var revision = new RevisionEntry(date.AddDays(1), date.AddDays(4), null, RevisionKinds.None, 210m);
+        var revision = new RevisionEntry(date.AddDays(1), date.AddDays(4), embargoDate: null, RevisionKinds.None, 210m);
         long cutoff;
         using (var service = new CompactionService(path, options))
         {
@@ -99,13 +99,14 @@ public sealed class CompactionRecoveryTests : IDisposable
         record[offset] ^= 0x40;
         File.WriteAllBytes(path + ".compaction", record);
 
-        Assert.Throws<InvalidDataException>(() =>
+        var act = () =>
         {
             using var service = new CompactionService(path, options);
-        });
+        };
+        act.Should().Throw<InvalidDataException>();
 
         using var wal = new WalFile(path + ".wal", syncOnWrite: false);
-        wal.CurrentSequenceNumber.Should().BeGreaterThan(0);
+        wal.CurrentSequenceNumber.Should().BePositive();
     }
 
     [Theory]
@@ -173,12 +174,13 @@ public sealed class CompactionRecoveryTests : IDisposable
         var options = CreateOptions();
         options.WalIntegrityOptions = new WalIntegrityOptions
         {
-            BlockProtector = new HmacSha256BlockProtector(new byte[] { 9, 8, 7, 6 }),
+            BlockProtector = new HmacSha256BlockProtector([9, 8, 7, 6]),
         };
-        Assert.Throws<InvalidDataException>(() =>
+        var act = () =>
         {
             using var service = new CompactionService(path, options);
-        });
+        };
+        act.Should().Throw<InvalidDataException>();
 
         using var recovered = new CompactionService(path, CreateOptions(protectedWal: true));
         recovered.TryGetLatestValue(0, out var value).Should().BeTrue();
@@ -190,7 +192,7 @@ public sealed class CompactionRecoveryTests : IDisposable
     {
         var path = Path.Combine(_directory, "prepared");
         var date = new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-        var revision = new RevisionEntry(date, date.AddDays(1), null, RevisionKinds.None, 150m);
+        var revision = new RevisionEntry(date, date.AddDays(1), embargoDate: null, RevisionKinds.None, 150m);
         using var service = new CompactionService(path, CreateOptions());
         service.AddValue(0, date, 100m);
         service.AddRevision(0, in revision);
@@ -224,10 +226,11 @@ public sealed class CompactionRecoveryTests : IDisposable
         var path = Path.Combine(_directory, "missing");
         PublishOne(path, CreateOptions());
         File.Delete(path + extension);
-        Assert.Throws<InvalidDataException>(() =>
+        var act = () =>
         {
             using var service = new CompactionService(path, CreateOptions());
-        });
+        };
+        act.Should().Throw<InvalidDataException>();
     }
 
     [Fact]
@@ -238,10 +241,11 @@ public sealed class CompactionRecoveryTests : IDisposable
         var content = File.ReadAllBytes(path + AtbtExtension);
         content[^1] ^= 0x40;
         File.WriteAllBytes(path + AtbtExtension, content);
-        Assert.Throws<InvalidDataException>(() =>
+        var act = () =>
         {
             using var service = new CompactionService(path, CreateOptions());
-        });
+        };
+        act.Should().Throw<InvalidDataException>();
     }
 
     [Fact]
@@ -279,8 +283,10 @@ public sealed class CompactionRecoveryTests : IDisposable
             using var source = new MemoryMappedByteSource(path + AtbtExtension);
             var flush = service.ForceCompaction;
             flush.Should().Throw<IOException>();
-            Assert.Throws<InvalidOperationException>(() => service.TryGetLatestValue(0, out _));
-            Assert.Throws<InvalidOperationException>(() => service.AddValue(0, DateTime.UtcNow, 200m));
+            var tryGetLatestValue = () => service.TryGetLatestValue(0, out _);
+            tryGetLatestValue.Should().Throw<InvalidOperationException>();
+            var addValue = () => service.AddValue(0, DateTime.UtcNow, 200m);
+            addValue.Should().Throw<InvalidOperationException>();
         }
 
         using var recovered = new CompactionService(path, options);

@@ -242,7 +242,7 @@ public sealed class LockFreeMemTable : IDisposable
         var state = Volatile.Read(ref _state);
         if (state.Revisions.TryGetValue(observationIndex, out var list))
         {
-            return list.OrderByDescending(r => r.RevisionDateTicks).ToList();
+            return [.. list.OrderByDescending(r => r.RevisionDateTicks)];
         }
 
         return [];
@@ -278,7 +278,7 @@ public sealed class LockFreeMemTable : IDisposable
     /// </summary>
     public IReadOnlyList<int> GetDeletedIndices()
     {
-        return [.. Volatile.Read(ref _state).DeletedIndices.OrderBy(x => x)];
+        return [.. Volatile.Read(ref _state).DeletedIndices.Order()];
     }
 
     /// <summary>
@@ -292,7 +292,7 @@ public sealed class LockFreeMemTable : IDisposable
             values: state.Values.ToDictionary(kv => kv.Key, kv => kv.Value),
             revisions: state.Revisions.ToDictionary(
                 kv => kv.Key,
-                kv => (IReadOnlyList<RevisionEntry>)kv.Value.ToList()),
+                kv => (IReadOnlyList<RevisionEntry>)[.. kv.Value]),
             deletedIndices: [.. state.DeletedIndices],
             maxSequenceNumber: state.MaxSequenceNumber);
     }
@@ -310,7 +310,7 @@ public sealed class LockFreeMemTable : IDisposable
             var next = new State(
                 ImmutableSortedDictionary<int, (DateTime Date, decimal Value)>.Empty,
                 ImmutableSortedDictionary<int, ImmutableList<RevisionEntry>>.Empty,
-                ImmutableHashSet<int>.Empty,
+                [],
                 memoryUsage: 0,
                 entryCount: 0,
                 maxSequenceNumber: current.MaxSequenceNumber);
@@ -335,42 +335,32 @@ public sealed class LockFreeMemTable : IDisposable
         _disposed = true;
     }
 
-    private sealed class State
+    private sealed class State(
+        ImmutableSortedDictionary<int, (DateTime Date, decimal Value)> values,
+        ImmutableSortedDictionary<int, ImmutableList<RevisionEntry>> revisions,
+        ImmutableHashSet<int> deletedIndices,
+        long memoryUsage,
+        int entryCount,
+        long maxSequenceNumber)
     {
         public static readonly State Empty = new(
             ImmutableSortedDictionary<int, (DateTime Date, decimal Value)>.Empty,
             ImmutableSortedDictionary<int, ImmutableList<RevisionEntry>>.Empty,
-            ImmutableHashSet<int>.Empty,
+            [],
             memoryUsage: 0,
             entryCount: 0,
             maxSequenceNumber: 0);
 
-        public State(
-            ImmutableSortedDictionary<int, (DateTime Date, decimal Value)> values,
-            ImmutableSortedDictionary<int, ImmutableList<RevisionEntry>> revisions,
-            ImmutableHashSet<int> deletedIndices,
-            long memoryUsage,
-            int entryCount,
-            long maxSequenceNumber)
-        {
-            Values = values;
-            Revisions = revisions;
-            DeletedIndices = deletedIndices;
-            MemoryUsage = memoryUsage;
-            EntryCount = entryCount;
-            MaxSequenceNumber = maxSequenceNumber;
-        }
+        public ImmutableSortedDictionary<int, (DateTime Date, decimal Value)> Values { get; } = values;
 
-        public ImmutableSortedDictionary<int, (DateTime Date, decimal Value)> Values { get; }
+        public ImmutableSortedDictionary<int, ImmutableList<RevisionEntry>> Revisions { get; } = revisions;
 
-        public ImmutableSortedDictionary<int, ImmutableList<RevisionEntry>> Revisions { get; }
+        public ImmutableHashSet<int> DeletedIndices { get; } = deletedIndices;
 
-        public ImmutableHashSet<int> DeletedIndices { get; }
+        public long MemoryUsage { get; } = memoryUsage;
 
-        public long MemoryUsage { get; }
+        public int EntryCount { get; } = entryCount;
 
-        public int EntryCount { get; }
-
-        public long MaxSequenceNumber { get; }
+        public long MaxSequenceNumber { get; } = maxSequenceNumber;
     }
 }

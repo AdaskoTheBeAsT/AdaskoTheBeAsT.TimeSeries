@@ -107,6 +107,26 @@ internal static class CrashValidation
         using var directory = new BenchmarkDirectory();
         var owner = Guid.NewGuid().ToString("N");
         File.WriteAllText(directory.File("crash-owner"), owner);
+        var start = CreateWorkerStartInfo(directory.Path, owner, stage, hmac, persisted);
+        var acknowledged = RunCrashWorkerUntilBoundary(start);
+
+        BenchmarkData.Require(acknowledged > 0, "No durable acknowledgment was observed.");
+        var options = BenchmarkData.StoreOptions(BenchmarkDurability.WriteThrough, hmac);
+        var storePath = directory.File("store");
+        VerifyRecoveredStore(storePath, stage, acknowledged, options);
+
+        using var reopened = new TimeSeriesStore(storePath, options);
+        BenchmarkData.Require(reopened.CurrentSequenceNumber >= acknowledged, "A second recovery lost its cutoff.");
+        Console.WriteLine($"PASS crash {stage}, HMAC={hmac}, persisted={persisted}");
+    }
+
+    private static ProcessStartInfo CreateWorkerStartInfo(
+        string directoryPath,
+        string owner,
+        string stage,
+        bool hmac,
+        bool persisted)
+    {
         var processPath = Environment.ProcessPath
             ?? throw new InvalidOperationException("Current process path is unavailable.");
         var start = new ProcessStartInfo(processPath)
@@ -120,23 +140,33 @@ internal static class CrashValidation
             start.ArgumentList.Add(typeof(Program).Assembly.Location);
         }
 
-        foreach (var argument in new[] { "--crash-worker", directory.Path, owner, stage,
-            hmac.ToString(CultureInfo.InvariantCulture), persisted.ToString(CultureInfo.InvariantCulture) })
+        string[] arguments =
+        [
+            "--crash-worker",
+            directoryPath,
+            owner,
+            stage,
+            hmac.ToString(CultureInfo.InvariantCulture),
+            persisted.ToString(CultureInfo.InvariantCulture),
+        ];
+        foreach (var argument in arguments)
         {
             start.ArgumentList.Add(argument);
         }
 
+        return start;
+    }
+
+    private static long RunCrashWorkerUntilBoundary(ProcessStartInfo start)
+    {
         using var child = Process.Start(start) ?? throw new InvalidOperationException("Crash worker did not start.");
         long acknowledged = 0;
         try
         {
             while (true)
             {
-                var line = child.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
-                if (line is null)
-                {
-                    throw new InvalidOperationException("Crash worker exited before its boundary.");
-                }
+                var line = child.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult()
+                    ?? throw new InvalidOperationException("Crash worker exited before its boundary.");
 
                 if (line == "READY")
                 {
@@ -159,28 +189,29 @@ internal static class CrashValidation
             BenchmarkData.Require(child.WaitForExit(30000), "Crash worker did not terminate.");
         }
 
-        BenchmarkData.Require(acknowledged > 0, "No durable acknowledgment was observed.");
-        var options = BenchmarkData.StoreOptions(BenchmarkDurability.WriteThrough, hmac);
-        using (var recovered = new TimeSeriesStore(directory.File("store"), options))
-        {
-            BenchmarkData.Require(recovered.CurrentSequenceNumber >= acknowledged, "Acknowledged sequence was lost.");
-            recovered.Flush();
-            var values = recovered.GetAll().Select(row => row.Value).ToArray();
-            if (Enum.TryParse<CompactionStage>(stage, out _))
-            {
-                BenchmarkData.Require(values.SequenceEqual(new[] { 200m, 300m }), "Crash recovery duplicated or misdirected rows.");
-                BenchmarkData.Require(recovered.GetRevisions(0).Single().Value == 210m, "Acknowledged history was lost.");
-            }
-            else
-            {
-                BenchmarkData.Require(values.Length is 1 or 2 && values[0] == 100m &&
-                    (values.Length == 1 || values[1] == 200m), "Acknowledged value or record ordering was lost.");
-                BenchmarkData.Require(stage != AcknowledgedStage || values.Length == 2, "Second acknowledged value was lost.");
-            }
-        }
+        return acknowledged;
+    }
 
-        using var reopened = new TimeSeriesStore(directory.File("store"), options);
-        BenchmarkData.Require(reopened.CurrentSequenceNumber >= acknowledged, "A second recovery lost its cutoff.");
-        Console.WriteLine($"PASS crash {stage}, HMAC={hmac}, persisted={persisted}");
+    private static void VerifyRecoveredStore(
+        string storePath,
+        string stage,
+        long acknowledged,
+        TimeSeriesOptions options)
+    {
+        using var recovered = new TimeSeriesStore(storePath, options);
+        BenchmarkData.Require(recovered.CurrentSequenceNumber >= acknowledged, "Acknowledged sequence was lost.");
+        recovered.Flush();
+        var values = recovered.GetAll().Select(row => row.Value).ToArray();
+        if (Enum.TryParse<CompactionStage>(stage, out _))
+        {
+            BenchmarkData.Require(values.SequenceEqual([200m, 300m]), "Crash recovery duplicated or misdirected rows.");
+            BenchmarkData.Require(recovered.GetRevisions(0).Single().Value == 210m, "Acknowledged history was lost.");
+        }
+        else
+        {
+            BenchmarkData.Require(values.Length is 1 or 2 && values[0] == 100m &&
+                (values.Length == 1 || values[1] == 200m), "Acknowledged value or record ordering was lost.");
+            BenchmarkData.Require(stage != AcknowledgedStage || values.Length == 2, "Second acknowledged value was lost.");
+        }
     }
 }

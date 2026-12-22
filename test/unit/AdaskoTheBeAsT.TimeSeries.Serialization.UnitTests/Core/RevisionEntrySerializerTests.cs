@@ -68,7 +68,7 @@ public class RevisionEntrySerializerTests
     public void WriteSpan_ShouldThrow_WhenDestinationTooSmall()
     {
         // Arrange
-        var entry = new RevisionEntry(DateTime.UtcNow, DateTime.UtcNow, null, RevisionKinds.None, 100m);
+        var entry = new RevisionEntry(DateTime.UtcNow, DateTime.UtcNow, embargoDate: null, RevisionKinds.None, 100m);
         var buffer = new byte[10]; // Too small
 
         // Act
@@ -99,7 +99,7 @@ public class RevisionEntrySerializerTests
         var revisionDate = new DateTime(2025, 1, 16, 12, 0, 0, DateTimeKind.Utc);
         const decimal value = 123.456m;
 
-        var original = new RevisionEntry(releaseDate, revisionDate, null, RevisionKinds.None, value);
+        var original = new RevisionEntry(releaseDate, revisionDate, embargoDate: null, RevisionKinds.None, value);
         var buffer = new byte[AtbtConstants.RevisionEntrySize];
 
         // Act

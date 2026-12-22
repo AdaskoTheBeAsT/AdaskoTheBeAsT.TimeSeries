@@ -232,10 +232,11 @@ public sealed class WalFileTests : IDisposable
         bytes[WalConstants.FileHeaderSize + 10] ^= 0xFF; // Flip some bits
         File.WriteAllBytes(filePath, bytes);
 
-        Assert.Throws<InvalidDataException>(() =>
+        var act = () =>
         {
             using var wal2 = new WalFile(filePath, syncOnWrite: false);
-        });
+        };
+        act.Should().Throw<InvalidDataException>();
     }
 
     [Fact]
@@ -266,7 +267,7 @@ public sealed class WalFileTests : IDisposable
 
         // Corrupt the payload size field (offset 21 in entry header, after file header)
         var bytes = File.ReadAllBytes(filePath);
-        var payloadSizeOffset = WalConstants.FileHeaderSize + 21;
+        const int payloadSizeOffset = WalConstants.FileHeaderSize + 21;
 
         // Set an absurdly large payload size
         bytes[payloadSizeOffset] = 0xFF;
@@ -275,10 +276,11 @@ public sealed class WalFileTests : IDisposable
         bytes[payloadSizeOffset + 3] = 0x7F;
         File.WriteAllBytes(filePath, bytes);
 
-        Assert.Throws<InvalidDataException>(() =>
+        var act = () =>
         {
             using var wal2 = new WalFile(filePath, syncOnWrite: false);
-        });
+        };
+        act.Should().Throw<InvalidDataException>();
     }
 
     [Fact]
@@ -291,9 +293,11 @@ public sealed class WalFileTests : IDisposable
         File.WriteAllBytes(filePath, new byte[WalConstants.FileHeaderSize / 2]);
 
         // Act & Assert
-#pragma warning disable IDISP005 // Return type should indicate that the value should be disposed
-        Assert.Throws<InvalidDataException>(() => new WalFile(filePath, syncOnWrite: false));
-#pragma warning restore IDISP005
+        var act = () =>
+        {
+            using var wal = new WalFile(filePath, syncOnWrite: false);
+        };
+        act.Should().Throw<InvalidDataException>();
     }
 
     [Fact]
@@ -366,8 +370,8 @@ public sealed class WalFileTests : IDisposable
         var entries = wal2.ReadFrom(0);
 
         // Assert
-        entries.Should().HaveCount(1);
-        entries[0].Payload.Length.Should().BeGreaterThan(0);
+        entries.Should().ContainSingle();
+        entries[0].Payload.Length.Should().BePositive();
     }
 
     [Fact]
@@ -403,7 +407,7 @@ public sealed class WalFileTests : IDisposable
         var entries = wal2.ReadFrom(0);
 
         // Assert
-        entries.Should().HaveCount(1);
+        entries.Should().ContainSingle();
         entries[0].Header.SequenceNumber.Should().Be(1);
     }
 
@@ -440,10 +444,11 @@ public sealed class WalFileTests : IDisposable
         bytes[^1] ^= 0xFF;
         File.WriteAllBytes(filePath, bytes);
 
-        Assert.Throws<InvalidDataException>(() =>
+        var act = () =>
         {
             using var wal2 = new WalFile(filePath, options);
-        });
+        };
+        act.Should().Throw<InvalidDataException>();
     }
 
     [Fact]
@@ -474,9 +479,9 @@ public sealed class WalFileTests : IDisposable
         }
 
         // Act & Assert
-#pragma warning disable IDISP005 // Return type should indicate that the value should be disposed
-        Assert.Throws<InvalidOperationException>(
-            () => new WalFile(
+        var act = () =>
+        {
+            using var wal = new WalFile(
                 filePath,
                 new WalOptions
                 {
@@ -488,8 +493,9 @@ public sealed class WalFileTests : IDisposable
                         FlushInterval = TimeSpan.Zero,
                     },
                     Integrity = WalIntegrityOptions.Default.Clone(),
-                }));
-#pragma warning restore IDISP005
+                });
+        };
+        act.Should().Throw<InvalidOperationException>();
     }
 
     private string GetTestFilePath() =>

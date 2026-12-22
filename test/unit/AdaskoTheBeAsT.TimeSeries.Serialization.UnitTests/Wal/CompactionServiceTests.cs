@@ -111,14 +111,14 @@ public sealed class CompactionServiceTests : IDisposable
         using var service = new CompactionService(basePath, options);
 
         var revision = new RevisionEntry(
-            DateTime.UtcNow, DateTime.UtcNow, null, RevisionKinds.None, 99.99m);
+            DateTime.UtcNow, DateTime.UtcNow, embargoDate: null, RevisionKinds.None, 99.99m);
 
         // Act
         service.AddRevision(0, in revision);
 
         // Assert
         var revisions = service.GetRevisions(0);
-        revisions.Should().HaveCount(1);
+        revisions.Should().ContainSingle();
         revisions[0].Value.Should().Be(99.99m);
     }
 
@@ -205,7 +205,7 @@ public sealed class CompactionServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task BackgroundCompaction_ShouldTriggerWhenThresholdExceeded()
+    public async Task BackgroundCompaction_ShouldTriggerWhenThresholdExceededAsync()
     {
         // Arrange
         var basePath = GetTestBasePath();
@@ -430,7 +430,7 @@ public sealed class CompactionServiceTests : IDisposable
                 service.ForceCompaction();
             }
 
-            var revision = new RevisionEntry(date, date.AddSeconds(1), null, RevisionKinds.None, 200m);
+            var revision = new RevisionEntry(date, date.AddSeconds(1), embargoDate: null, RevisionKinds.None, 200m);
             service.AddRevision(0, in revision);
             service.Delete(0);
             service.ForceCompaction();
@@ -452,9 +452,9 @@ public sealed class CompactionServiceTests : IDisposable
         var basePath = GetTestBasePath();
         var options = new TimeSeriesOptions { EnableBackgroundCompaction = false, CompactOnClose = false };
         var date = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-        var first = new RevisionEntry(date, date.AddSeconds(1), null, RevisionKinds.None, 150m);
-        var second = new RevisionEntry(date, date.AddSeconds(2), null, RevisionKinds.None, 150m);
-        var third = new RevisionEntry(date, date.AddSeconds(3), null, RevisionKinds.None, 200m);
+        var first = new RevisionEntry(date, date.AddSeconds(1), embargoDate: null, RevisionKinds.None, 150m);
+        var second = new RevisionEntry(date, date.AddSeconds(2), embargoDate: null, RevisionKinds.None, 150m);
+        var third = new RevisionEntry(date, date.AddSeconds(3), embargoDate: null, RevisionKinds.None, 200m);
 
         using (var service = new CompactionService(basePath, options))
         {
@@ -482,7 +482,7 @@ public sealed class CompactionServiceTests : IDisposable
         var basePath = GetTestBasePath();
         var options = new TimeSeriesOptions { EnableBackgroundCompaction = false, CompactOnClose = false };
         var date = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-        var revision = new RevisionEntry(date.AddDays(1), date.AddDays(2), null, RevisionKinds.None, 250m);
+        var revision = new RevisionEntry(date.AddDays(1), date.AddDays(2), embargoDate: null, RevisionKinds.None, 250m);
 
         using (var service = new CompactionService(basePath, options))
         {

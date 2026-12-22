@@ -80,7 +80,7 @@ public sealed class FilePersistenceTests : IDisposable
         finalSize.Should().BeGreaterThanOrEqualTo(initialSize);
 
         // Each observation is 24 bytes (value) + 12 bytes (index) = 36 bytes minimum
-        var minExpectedSize = 1000 * 36;
+        const int minExpectedSize = 1000 * 36;
         finalSize.Should().BeGreaterThanOrEqualTo(minExpectedSize);
     }
 

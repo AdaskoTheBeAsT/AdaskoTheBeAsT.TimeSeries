@@ -206,14 +206,14 @@ public sealed class TimeSeriesStoreTests : IDisposable
         store.Append(DateTime.UtcNow, 100m);
 
         var revision = new RevisionEntry(
-            DateTime.UtcNow, DateTime.UtcNow, null, RevisionKinds.None, 99.99m);
+            DateTime.UtcNow, DateTime.UtcNow, embargoDate: null, RevisionKinds.None, 99.99m);
 
         // Act
         store.AddRevision(0, in revision);
 
         // Assert
         var revisions = store.GetRevisions(0);
-        revisions.Should().HaveCount(1);
+        revisions.Should().ContainSingle();
         revisions[0].Value.Should().Be(99.99m);
     }
 

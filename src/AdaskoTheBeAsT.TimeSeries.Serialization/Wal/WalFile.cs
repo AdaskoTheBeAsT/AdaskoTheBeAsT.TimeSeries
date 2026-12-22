@@ -3,6 +3,7 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.IO.Hashing;
 using System.Runtime.CompilerServices;
@@ -92,7 +93,7 @@ public sealed class WalFile : IDisposable
         _integrityTagLength = Math.Min(_blockProtector.TagLength, WalConstants.MaxIntegrityTagLength);
         if (_blockProtector.TagLength > WalConstants.MaxIntegrityTagLength)
         {
-            throw new ArgumentOutOfRangeException(nameof(options), $"Integrity tag length {_blockProtector.TagLength} exceeds maximum {WalConstants.MaxIntegrityTagLength}.");
+            throw new ArgumentOutOfRangeException(nameof(options), string.Create(CultureInfo.InvariantCulture, $"Integrity tag length {_blockProtector.TagLength} exceeds maximum {WalConstants.MaxIntegrityTagLength}."));
         }
 
         _flushPolicy = _durabilityOptions.FlushPolicy;
@@ -195,7 +196,7 @@ public sealed class WalFile : IDisposable
     /// <param name="observationIndex">Position to delete.</param>
     public long AppendDelete(int observationIndex)
     {
-        return AppendEntry(WalEntryType.DeleteValue, observationIndex, ReadOnlySpan<byte>.Empty);
+        return AppendEntry(WalEntryType.DeleteValue, observationIndex, []);
     }
 
     /// <summary>
@@ -205,7 +206,7 @@ public sealed class WalFile : IDisposable
     {
         lock (_writeLock)
         {
-            var seqNum = AppendEntry(WalEntryType.Checkpoint, -1, ReadOnlySpan<byte>.Empty);
+            var seqNum = AppendEntry(WalEntryType.Checkpoint, -1, []);
             _lastCheckpointSequenceNumber = seqNum;
             return seqNum;
         }
@@ -1047,10 +1048,10 @@ public sealed class WalFile : IDisposable
         public void Visit(in WalEntryHeader header, ReadOnlySpan<byte> payload, ReadOnlySpan<byte> integrityTag)
         {
             var payloadArray = payload.IsEmpty
-                ? ImmutableArray<byte>.Empty
+                ? []
                 : ImmutableCollectionsMarshal.AsImmutableArray(payload.ToArray());
             var tagArray = integrityTag.IsEmpty
-                ? ImmutableArray<byte>.Empty
+                ? []
                 : ImmutableCollectionsMarshal.AsImmutableArray(integrityTag.ToArray());
             results.Add(new WalEntry(header, payloadArray, tagArray));
         }

@@ -59,7 +59,7 @@ internal static class DurableFilePublication
         }
         finally
         {
-            NativeMethods.CloseDescriptor(descriptor);
+            _ = NativeMethods.CloseDescriptor(descriptor);
         }
     }
 

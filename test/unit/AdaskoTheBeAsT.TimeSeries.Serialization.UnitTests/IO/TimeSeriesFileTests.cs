@@ -24,7 +24,7 @@ public sealed class TimeSeriesFileTests : IDisposable
         // Arrange
         var filePath = GetTempFilePath();
         var observationDate = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-        var revision = new RevisionEntry(observationDate, observationDate.AddDays(1), null, RevisionKinds.None, 123.45m);
+        var revision = new RevisionEntry(observationDate, observationDate.AddDays(1), embargoDate: null, RevisionKinds.None, 123.45m);
 
         using (var writer = new TimeSeriesWriter(filePath, createNew: true))
         {
@@ -39,7 +39,7 @@ public sealed class TimeSeriesFileTests : IDisposable
         // Assert
         file.RevisionGroupCount.Should().Be(1);
         var revisions = file.GetRevisions(observationDate);
-        revisions.Should().HaveCount(1);
+        revisions.Should().ContainSingle();
         revisions[0].Value.Should().Be(123.45m);
     }
 

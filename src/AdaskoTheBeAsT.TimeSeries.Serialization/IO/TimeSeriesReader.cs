@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using AdaskoTheBeAsT.TimeSeries.Serialization.Search;
@@ -11,9 +12,6 @@ namespace AdaskoTheBeAsT.TimeSeries.Serialization;
 /// </summary>
 public sealed class TimeSeriesReader : IDisposable
 {
-#pragma warning disable IDISP008 // Don't assign member with injected and created disposables
-    private readonly AtbtDataView _view;
-#pragma warning restore IDISP008 // Don't assign member with injected and created disposables
     private readonly bool _ownsView;
     private bool _disposed;
 
@@ -24,7 +22,7 @@ public sealed class TimeSeriesReader : IDisposable
     /// <param name="ownsSource">Whether to dispose the byte source when done.</param>
     public TimeSeriesReader(IAtbtByteSource byteSource, bool ownsSource = false)
     {
-        _view = new AtbtDataView(byteSource, ownsSource);
+        View = new AtbtDataView(byteSource, ownsSource);
         _ownsView = true;
     }
 
@@ -35,7 +33,7 @@ public sealed class TimeSeriesReader : IDisposable
     /// <param name="ownsView">If true, the reader will dispose the view when disposed.</param>
     public TimeSeriesReader(AtbtDataView view, bool ownsView = false)
     {
-        _view = view ?? throw new ArgumentNullException(nameof(view));
+        View = view ?? throw new ArgumentNullException(nameof(view));
         _ownsView = ownsView;
     }
 
@@ -51,22 +49,24 @@ public sealed class TimeSeriesReader : IDisposable
     /// <summary>
     /// Gets the total number of observations.
     /// </summary>
-    public long ObservationCount => _view.ObservationCount;
+    public long ObservationCount => View.ObservationCount;
 
     /// <summary>
     /// Gets the underlying view.
     /// </summary>
-    public AtbtDataView View => _view;
+#pragma warning disable IDISP008 // Don't assign member with injected and created disposables
+    public AtbtDataView View { get; }
+#pragma warning restore IDISP008 // Don't assign member with injected and created disposables
 
     /// <summary>
     /// Gets whether the file has revisions.
     /// </summary>
-    public bool HasRevisions => _view.HasRevisions;
+    public bool HasRevisions => View.HasRevisions;
 
     /// <summary>
     /// Gets the number of revision groups in the file.
     /// </summary>
-    public int RevisionGroupCount => _view.RevisionGroupCount;
+    public int RevisionGroupCount => View.RevisionGroupCount;
 
     /// <summary>
     /// Gets the last N observations - O(1).
@@ -78,7 +78,7 @@ public sealed class TimeSeriesReader : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int GetLast(int count, Span<ValueEntry> destination)
     {
-        var values = _view.GetValuesSpan();
+        var values = View.GetValuesSpan();
         var totalCount = values.Length;
         if (count > totalCount)
         {
@@ -107,7 +107,7 @@ public sealed class TimeSeriesReader : IDisposable
     /// <returns>Array of value entries (caller should not retain reference).</returns>
     public ValueEntry[] GetLastPooled(int count)
     {
-        var values = _view.GetValuesSpan();
+        var values = View.GetValuesSpan();
         var totalCount = values.Length;
         if (count > totalCount)
         {
@@ -137,7 +137,7 @@ public sealed class TimeSeriesReader : IDisposable
             return;
         }
 
-        var values = _view.GetValuesSpan();
+        var values = View.GetValuesSpan();
         var totalCount = values.Length;
         if (count > totalCount)
         {
@@ -159,13 +159,13 @@ public sealed class TimeSeriesReader : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public (DateTime Date, decimal Value)? GetLatest()
     {
-        var count = (int)_view.ObservationCount;
+        var count = (int)View.ObservationCount;
         if (count == 0)
         {
             return null;
         }
 
-        ref readonly var entry = ref _view.GetValueAt(count - 1);
+        ref readonly var entry = ref View.GetValueAt(count - 1);
         return (entry.Date, entry.Value);
     }
 
@@ -176,13 +176,13 @@ public sealed class TimeSeriesReader : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public (DateTime Date, decimal Value)? GetFirst()
     {
-        var count = (int)_view.ObservationCount;
+        var count = (int)View.ObservationCount;
         if (count == 0)
         {
             return null;
         }
 
-        ref readonly var entry = ref _view.GetValueAt(0);
+        ref readonly var entry = ref View.GetValueAt(0);
         return (entry.Date, entry.Value);
     }
 
@@ -195,13 +195,13 @@ public sealed class TimeSeriesReader : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public (DateTime Date, decimal Value) GetAt(int index)
     {
-        var count = (int)_view.ObservationCount;
+        var count = (int)View.ObservationCount;
         if (index < 0 || index >= count)
         {
-            throw new ArgumentOutOfRangeException(nameof(index), index, $"Index must be between 0 and {count - 1}.");
+            throw new ArgumentOutOfRangeException(nameof(index), index, string.Create(CultureInfo.InvariantCulture, $"Index must be between 0 and {count - 1}."));
         }
 
-        ref readonly var entry = ref _view.GetValueAt(index);
+        ref readonly var entry = ref View.GetValueAt(index);
         return (entry.Date, entry.Value);
     }
 
@@ -214,29 +214,29 @@ public sealed class TimeSeriesReader : IDisposable
     [SkipLocalsInit]
     public ReadOnlySpan<ValueEntry> GetRangeSpan(DateTime startDate, DateTime endDate)
     {
-        var index = _view.GetIndexSpan();
+        var index = View.GetIndexSpan();
         var startTicks = startDate.Ticks;
         var endTicks = endDate.Ticks;
 
         if (index.IsEmpty || startTicks > endTicks)
         {
-            return ReadOnlySpan<ValueEntry>.Empty;
+            return [];
         }
 
         var startIdx = SearchOperations.InterpolationBinarySearch(index, startTicks);
         if (startIdx >= index.Length)
         {
-            return ReadOnlySpan<ValueEntry>.Empty;
+            return [];
         }
 
         var endIdx = SearchOperations.ExponentialUpperBound(index, startIdx, endTicks);
         var count = endIdx - startIdx + 1;
         if (count <= 0)
         {
-            return ReadOnlySpan<ValueEntry>.Empty;
+            return [];
         }
 
-        var values = _view.GetValuesSpan();
+        var values = View.GetValuesSpan();
         return values.Slice(startIdx, count);
     }
 
@@ -291,7 +291,7 @@ public sealed class TimeSeriesReader : IDisposable
     /// <returns>Index or -1 if not found.</returns>
     public int FindIndex(DateTime date)
     {
-        var index = _view.GetIndexSpan();
+        var index = View.GetIndexSpan();
         var idx = SearchOperations.InterpolationBinarySearch(index, date.Ticks);
         return idx < index.Length ? idx : -1;
     }
@@ -301,7 +301,7 @@ public sealed class TimeSeriesReader : IDisposable
     /// </summary>
     /// <returns>A ref struct enumerator.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public ValueEnumerator EnumerateValues() => new(_view.GetValuesSpan());
+    public ValueEnumerator EnumerateValues() => new(View.GetValuesSpan());
 
     /// <summary>
     /// Gets a zero-allocation enumerator over a range of values.
@@ -312,7 +312,7 @@ public sealed class TimeSeriesReader : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ValueEnumerator EnumerateValues(int startIndex, int count)
     {
-        var values = _view.GetValuesSpan();
+        var values = View.GetValuesSpan();
         return new(values.Slice(startIndex, count));
     }
 
@@ -326,10 +326,10 @@ public sealed class TimeSeriesReader : IDisposable
     {
         if (count <= 0)
         {
-            return new(ReadOnlySpan<ValueEntry>.Empty);
+            return new([]);
         }
 
-        var values = _view.GetValuesSpan();
+        var values = View.GetValuesSpan();
         var totalCount = values.Length;
         if (count > totalCount)
         {
@@ -345,14 +345,14 @@ public sealed class TimeSeriesReader : IDisposable
     /// </summary>
     /// <param name="observationDate">The observation date.</param>
     /// <returns>Array of revision entries, or empty if none found.</returns>
-    public RevisionEntry[] GetRevisions(DateTime observationDate) => _view.GetRevisions(observationDate);
+    public RevisionEntry[] GetRevisions(DateTime observationDate) => View.GetRevisions(observationDate);
 
     /// <summary>
     /// Gets all revision groups with their dates.
     /// </summary>
     /// <returns>Dictionary mapping observation dates to their revisions.</returns>
 #pragma warning disable MA0016 // Prefer using collection abstraction instead of implementation
-    public Dictionary<DateTime, RevisionEntry[]> GetAllRevisions() => _view.GetAllRevisions();
+    public Dictionary<DateTime, RevisionEntry[]> GetAllRevisions() => View.GetAllRevisions();
 #pragma warning restore MA0016 // Prefer using collection abstraction instead of implementation
 
     /// <inheritdoc />
@@ -367,7 +367,7 @@ public sealed class TimeSeriesReader : IDisposable
 
         if (_ownsView)
         {
-            _view?.Dispose();
+            View?.Dispose();
         }
     }
 
@@ -394,7 +394,7 @@ public sealed class TimeSeriesReader : IDisposable
         /// <summary>
         /// Gets the current element.
         /// </summary>
-        public ref readonly ValueEntry Current
+        public readonly ref readonly ValueEntry Current
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             get => ref _span[_index];
@@ -422,6 +422,6 @@ public sealed class TimeSeriesReader : IDisposable
         /// </summary>
         /// <returns>This enumerator.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public ValueEnumerator GetEnumerator() => this;
+        public readonly ValueEnumerator GetEnumerator() => this;
     }
 }

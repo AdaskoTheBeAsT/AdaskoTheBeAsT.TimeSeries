@@ -20,7 +20,6 @@ public sealed class HmacSha256BlockProtector : IBlockProtector
     private const int ManagedFastPathMaxLength = 1024;
 
     private readonly byte[] _key;
-    private readonly int _tagLength;
 
     // Precomputed SHA-256 state after compressing the 64-byte (K0 ^ ipad) block.
     private readonly uint _innerH0;
@@ -55,7 +54,7 @@ public sealed class HmacSha256BlockProtector : IBlockProtector
         }
 
         _key = key.ToArray();
-        _tagLength = tagLength;
+        TagLength = tagLength;
 
         Span<byte> keyBlock = stackalloc byte[BlockSize];
         Span<byte> padBlock = stackalloc byte[BlockSize];
@@ -93,7 +92,7 @@ public sealed class HmacSha256BlockProtector : IBlockProtector
         }
     }
 
-    public int TagLength => _tagLength;
+    public int TagLength { get; }
 
     private static ReadOnlySpan<uint> InitialHash =>
     [
@@ -124,21 +123,21 @@ public sealed class HmacSha256BlockProtector : IBlockProtector
     [SkipLocalsInit]
     public IntegrityCheckResult Protect(ReadOnlySpan<byte> header, ReadOnlySpan<byte> payload, Span<byte> destination)
     {
-        if (destination.Length < _tagLength)
+        if (destination.Length < TagLength)
         {
             throw new ArgumentException("Destination buffer is too small for the HMAC tag.", nameof(destination));
         }
 
         Span<byte> fullTag = stackalloc byte[DigestSize];
         ComputeTag(header, payload, fullTag);
-        fullTag[.._tagLength].CopyTo(destination);
+        fullTag[..TagLength].CopyTo(destination);
         return IntegrityCheckResult.Ok();
     }
 
     [SkipLocalsInit]
     public IntegrityCheckResult Verify(ReadOnlySpan<byte> header, ReadOnlySpan<byte> payload, ReadOnlySpan<byte> expectedTag)
     {
-        if (expectedTag.Length < _tagLength)
+        if (expectedTag.Length < TagLength)
         {
             return IntegrityCheckResult.Failed(IntegrityFailureReason.MissingTag);
         }
@@ -146,8 +145,8 @@ public sealed class HmacSha256BlockProtector : IBlockProtector
         Span<byte> fullTag = stackalloc byte[DigestSize];
         ComputeTag(header, payload, fullTag);
 
-        var actual = fullTag[.._tagLength];
-        var expected = expectedTag[.._tagLength];
+        var actual = fullTag[..TagLength];
+        var expected = expectedTag[..TagLength];
 
         return CryptographicOperations.FixedTimeEquals(actual, expected)
             ? IntegrityCheckResult.Ok()

@@ -32,7 +32,7 @@ public sealed partial class CompactionService : IDisposable
     private readonly AutoResetEvent _compactionSignal;
     private readonly Lock _operationLock = new();
     private readonly Task? _backgroundTask;
-    private MemTable _activeMemTable;
+    private readonly MemTable _activeMemTable;
     private TimeSeriesReader? _persistedReader;
     private byte[]? _persistedFileDigest;
     private bool _disposed;
@@ -420,10 +420,7 @@ public sealed partial class CompactionService : IDisposable
 
     private void CheckCompactionNeeded()
     {
-        // Use Volatile.Read to get consistent view of MemTable reference
-#pragma warning disable IDISP003 // Dispose previous before re-assigning - false positive: Volatile.Read is not reassignment
-        var memTable = Volatile.Read(ref _activeMemTable);
-#pragma warning restore IDISP003
+        var memTable = _activeMemTable;
         var hasPendingChanges = memTable.HasChanges;
         if (hasPendingChanges
             && (memTable.ShouldFlush(_options.MemTableFlushThresholdBytes, _options.MemTableMaxEntries)
@@ -554,7 +551,7 @@ public sealed partial class CompactionService : IDisposable
         var reader = _persistedReader;
         var persistedValues = reader != null
             ? reader.View.GetValuesSpan()
-            : ReadOnlySpan<ValueEntry>.Empty;
+            : [];
         var persistedCount = persistedValues.Length;
 
         var deletedInPersisted = _activeMemTable.CountDeletedBelow(persistedCount);
@@ -567,7 +564,7 @@ public sealed partial class CompactionService : IDisposable
             persistedValues,
             newEntries);
 
-        var indexOffset = (long)AtbtConstants.HeaderSize;
+        const long indexOffset = AtbtConstants.HeaderSize;
         var valuesOffset = checked(indexOffset + sizeof(int) + ((long)outputCount * AtbtConstants.IndexEntrySize));
         var valuesBytes = checked((long)outputCount * AtbtConstants.ValueEntrySize);
         var hasRevisions = revisionKeys.Length > 0;
@@ -729,9 +726,9 @@ public sealed partial class CompactionService : IDisposable
 
             if (_activeMemTable.TryGetRawRevisionsForCompaction(i, out var memRevs) && memRevs is { Count: > 0 })
             {
-                var combined = persistedRevs is { Length: > 0 }
-                    ? memRevs.Concat(persistedRevs).OrderByDescending(r => r.RevisionDateTicks).ToArray()
-                    : memRevs.OrderByDescending(r => r.RevisionDateTicks).ToArray();
+                RevisionEntry[] combined = persistedRevs is { Length: > 0 }
+                    ? [.. memRevs.Concat(persistedRevs).OrderByDescending(r => r.RevisionDateTicks)]
+                    : [.. memRevs.OrderByDescending(r => r.RevisionDateTicks)];
                 AddRevisionHistory(mergedByDate, effectiveDateTicks, combined.AsSpan());
             }
             else if (persistedRevs is { Length: > 0 })

@@ -143,10 +143,11 @@ public sealed class CorrectnessRegressionTests : IDisposable
 
         var emptyPath = GetPath("mmap-empty.atbt");
         File.WriteAllBytes(emptyPath, []);
-        Assert.Throws<ArgumentException>(() =>
+        var act = () =>
         {
             using var source = new MemoryMappedByteSource(emptyPath);
-        });
+        };
+        act.Should().Throw<ArgumentException>();
 
         // Stream handle must not leak on constructor failure.
         File.Delete(emptyPath);
@@ -157,10 +158,11 @@ public sealed class CorrectnessRegressionTests : IDisposable
     public void AtbtDataView_TooSmallPayloadWithOwnsSource_ShouldDisposeOwnedSource()
     {
         using var spySource = new SpyByteSource(new byte[16]);
-        Assert.Throws<InvalidDataException>(() =>
+        var act = () =>
         {
             using var view = new AtbtDataView(spySource, ownsSource: true);
-        });
+        };
+        act.Should().Throw<InvalidDataException>();
 
         spySource.Disposed.Should().BeTrue();
     }
@@ -206,8 +208,10 @@ public sealed class CorrectnessRegressionTests : IDisposable
         MemoryMarshal.Write(badRevisionCount.AsSpan(header.RevisionsOffset + 4 + 8), ushort.MaxValue);
         using var source = new PinnedMemoryByteSource(badRevisionCount);
         using var view = new AtbtDataView(source, ownsSource: false);
-        Assert.Throws<InvalidDataException>(() => view.GetRevisions(BaseDate));
-        Assert.Throws<InvalidDataException>(() => view.GetAllRevisions());
+        var getRevisions = () => view.GetRevisions(BaseDate);
+        getRevisions.Should().Throw<InvalidDataException>();
+        var getAllRevisions = () => view.GetAllRevisions();
+        getAllRevisions.Should().Throw<InvalidDataException>();
     }
 
     [Fact]
@@ -215,8 +219,8 @@ public sealed class CorrectnessRegressionTests : IDisposable
     {
         var singleShotPath = GetPath("single-shot.atbt");
         var reopenedPath = GetPath("reopened.atbt");
-        var rev1 = new RevisionEntry(BaseDate, BaseDate.AddHours(1), null, RevisionKinds.None, 101m);
-        var rev2 = new RevisionEntry(BaseDate, BaseDate.AddHours(2), null, RevisionKinds.None, 102m);
+        var rev1 = new RevisionEntry(BaseDate, BaseDate.AddHours(1), embargoDate: null, RevisionKinds.None, 101m);
+        var rev2 = new RevisionEntry(BaseDate, BaseDate.AddHours(2), embargoDate: null, RevisionKinds.None, 102m);
 
         using (var writer = new TimeSeriesWriter(singleShotPath, createNew: true, initialCapacity: 4, durabilityOptions: FastDurability()))
         {
@@ -239,7 +243,7 @@ public sealed class CorrectnessRegressionTests : IDisposable
         {
             writer.ObservationCount.Should().Be(2);
             writer.RevisionCount.Should().Be(1);
-            writer.GetRevisions(BaseDate).Should().HaveCount(1);
+            writer.GetRevisions(BaseDate).Should().ContainSingle();
 
             writer.Append(BaseDate.AddDays(2), 300m);
             writer.AddRevision(BaseDate, in rev2);
@@ -261,7 +265,7 @@ public sealed class CorrectnessRegressionTests : IDisposable
     public void TimeSeriesWriter_GrowFile_ShouldPreserveCreatedTimestampRevisionsAndChecksum()
     {
         var path = GetPath("grow-preserve.atbt");
-        var rev = new RevisionEntry(BaseDate, BaseDate.AddHours(1), null, RevisionKinds.None, 55m);
+        var rev = new RevisionEntry(BaseDate, BaseDate.AddHours(1), embargoDate: null, RevisionKinds.None, 55m);
         long originalCreatedTimestamp;
 
         using (var writer = new TimeSeriesWriter(path, createNew: true, initialCapacity: 2, durabilityOptions: FastDurability()))
@@ -302,12 +306,13 @@ public sealed class CorrectnessRegressionTests : IDisposable
 
         for (var i = 0; i < ushort.MaxValue; i++)
         {
-            var rev = new RevisionEntry(BaseDate, BaseDate.AddSeconds(i), null, RevisionKinds.None, i);
+            var rev = new RevisionEntry(BaseDate, BaseDate.AddSeconds(i), embargoDate: null, RevisionKinds.None, i);
             writer.AddRevision(BaseDate, in rev).Should().BeTrue();
         }
 
-        var overflow = new RevisionEntry(BaseDate, BaseDate.AddDays(10), null, RevisionKinds.None, 999_999m);
-        Assert.Throws<InvalidOperationException>(() => writer.AddRevision(BaseDate, in overflow));
+        var overflow = new RevisionEntry(BaseDate, BaseDate.AddDays(10), embargoDate: null, RevisionKinds.None, 999_999m);
+        var act = () => writer.AddRevision(BaseDate, in overflow);
+        act.Should().Throw<InvalidOperationException>();
     }
 
     [Fact]
@@ -398,7 +403,7 @@ public sealed class CorrectnessRegressionTests : IDisposable
 
         using var store = new TimeSeriesStore(basePath, options);
         store.Append(BaseDate, 100m);
-        var staleRevision = new RevisionEntry(BaseDate, BaseDate.AddHours(1), null, RevisionKinds.None, 150m);
+        var staleRevision = new RevisionEntry(BaseDate, BaseDate.AddHours(1), embargoDate: null, RevisionKinds.None, 150m);
         store.AddRevision(0, in staleRevision);
         store.GetRevisions(0).Should().ContainSingle();
 
@@ -436,10 +441,11 @@ public sealed class CorrectnessRegressionTests : IDisposable
     private static void AssertMalformedView(byte[] payload)
     {
         using var source = new PinnedMemoryByteSource(payload);
-        Assert.Throws<InvalidDataException>(() =>
+        var act = () =>
         {
             using var view = new AtbtDataView(source, ownsSource: false);
-        });
+        };
+        act.Should().Throw<InvalidDataException>();
     }
 
     private byte[] CreateValidAtbtBytes(bool withRevisions)
@@ -451,7 +457,7 @@ public sealed class CorrectnessRegressionTests : IDisposable
             writer.Append(BaseDate.AddDays(1), 200m);
             if (withRevisions)
             {
-                var rev = new RevisionEntry(BaseDate, BaseDate.AddHours(1), null, RevisionKinds.None, 110m);
+                var rev = new RevisionEntry(BaseDate, BaseDate.AddHours(1), embargoDate: null, RevisionKinds.None, 110m);
                 writer.AddRevision(BaseDate, in rev);
             }
         }
@@ -461,25 +467,18 @@ public sealed class CorrectnessRegressionTests : IDisposable
 
     private string GetPath(string name) => Path.Combine(_directory, name);
 
-    private sealed class TrackingMemoryManager : MemoryManager<byte>
+    private sealed class TrackingMemoryManager(byte[] buffer) : MemoryManager<byte>
     {
-        private readonly byte[] _buffer;
-
-        public TrackingMemoryManager(byte[] buffer)
-        {
-            _buffer = buffer;
-        }
-
         public int PinCount { get; private set; }
 
         public int UnpinCount { get; private set; }
 
-        public override Span<byte> GetSpan() => _buffer;
+        public override Span<byte> GetSpan() => buffer;
 
         public override unsafe MemoryHandle Pin(int elementIndex = 0)
         {
             PinCount++;
-            var handle = GCHandle.Alloc(_buffer, GCHandleType.Pinned);
+            var handle = GCHandle.Alloc(buffer, GCHandleType.Pinned);
             var ptr = (byte*)handle.AddrOfPinnedObject() + elementIndex;
             return new MemoryHandle(ptr, handle, this);
         }
@@ -497,16 +496,9 @@ public sealed class CorrectnessRegressionTests : IDisposable
         }
     }
 
-    private sealed class SpyByteSource : IAtbtByteSource
+    private sealed class SpyByteSource(byte[] data) : IAtbtByteSource
     {
-        private readonly byte[] _data;
-
-        public SpyByteSource(byte[] data)
-        {
-            _data = data;
-        }
-
-        public long Length => _data.Length;
+        public long Length => data.Length;
 
         public bool Disposed { get; private set; }
 

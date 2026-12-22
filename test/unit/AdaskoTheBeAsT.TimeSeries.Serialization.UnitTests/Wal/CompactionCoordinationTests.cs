@@ -20,7 +20,7 @@ public sealed class CompactionCoordinationTests : IDisposable
     }
 
     [Fact]
-    public async Task QueriesAndAppend_ShouldWaitForPublicationAndUseNewPositions()
+    public async Task QueriesAndAppend_ShouldWaitForPublicationAndUseNewPositionsAsync()
     {
         var date = new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         using var store = CreateStore();
@@ -31,8 +31,8 @@ public sealed class CompactionCoordinationTests : IDisposable
         store.Append(date.AddDays(2), 300m);
         using var resume = new ManualResetEventSlim();
         var prepared = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        store.CompactionObserver = PauseAtPreparation(prepared, resume);
         var token = TestContext.Current.CancellationToken;
+        store.CompactionObserver = PauseAtPreparation(prepared, resume, token);
         var compaction = Task.Run(store.Flush, token);
         Task[] workers = [];
         try
@@ -40,14 +40,17 @@ public sealed class CompactionCoordinationTests : IDisposable
             await prepared.Task.WaitAsync(TimeSpan.FromSeconds(10), token);
             var operations = CreatePublicationOperations(store, date);
             using var started = new CountdownEvent(operations.Length);
-            workers = operations.Select(operation => Task.Run(
-                () =>
-                {
-                    started.Signal();
-                    ArgumentNullException.ThrowIfNull(operation);
-                    operation();
-                },
-                token)).ToArray();
+            workers =
+            [
+                .. operations.Select(operation => Task.Run(
+                    () =>
+                    {
+                        started.Signal();
+                        ArgumentNullException.ThrowIfNull(operation);
+                        operation();
+                    },
+                    token)),
+            ];
             started.Wait(TimeSpan.FromSeconds(10), token).Should().BeTrue();
             await AssertWorkersBlockedAsync(workers, token);
 
@@ -69,7 +72,7 @@ public sealed class CompactionCoordinationTests : IDisposable
     }
 
     [Fact]
-    public async Task ConcurrentBatches_ShouldReserveDistinctIndices()
+    public async Task ConcurrentBatches_ShouldReserveDistinctIndicesAsync()
     {
         using var store = CreateStore();
         var date = new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc);
@@ -89,26 +92,29 @@ public sealed class CompactionCoordinationTests : IDisposable
     }
 
     [Fact]
-    public async Task Dispose_ShouldDrainAdmittedCompactionBeforeReleasingResources()
+    public async Task Dispose_ShouldDrainAdmittedCompactionBeforeReleasingResourcesAsync()
     {
         using var store = CreateStore();
         store.Append(DateTime.UtcNow, 100m);
         using var resume = new ManualResetEventSlim();
         var prepared = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        store.CompactionObserver = PauseAtPreparation(prepared, resume);
         var token = TestContext.Current.CancellationToken;
+        store.CompactionObserver = PauseAtPreparation(prepared, resume, token);
         var compaction = Task.Run(store.Flush, token);
-        Task disposal = Task.CompletedTask;
+        var disposal = Task.CompletedTask;
         try
         {
             await prepared.Task.WaitAsync(TimeSpan.FromSeconds(10), token);
             disposal = Task.Run(store.Dispose, token);
-            await Assert.ThrowsAsync<TimeoutException>(() => disposal.WaitAsync(TimeSpan.FromMilliseconds(100), token));
+            var waitForDisposal = () => disposal.WaitAsync(TimeSpan.FromMilliseconds(100), token);
+            await waitForDisposal.Should().ThrowAsync<TimeoutException>();
             resume.Set();
             await compaction.WaitAsync(TimeSpan.FromSeconds(10), token);
             await disposal.WaitAsync(TimeSpan.FromSeconds(10), token);
-            Assert.Throws<ObjectDisposedException>(() => store.Append(DateTime.UtcNow, 200m));
-            Assert.Throws<ObjectDisposedException>(() => store.GetRange(DateTime.MinValue, DateTime.MaxValue));
+            var appendAfterDispose = () => store.Append(DateTime.UtcNow, 200m);
+            appendAfterDispose.Should().Throw<ObjectDisposedException>();
+            var getRangeAfterDispose = () => store.GetRange(DateTime.MinValue, DateTime.MaxValue);
+            getRangeAfterDispose.Should().Throw<ObjectDisposedException>();
         }
         finally
         {
@@ -157,18 +163,19 @@ public sealed class CompactionCoordinationTests : IDisposable
     {
         foreach (var worker in workers)
         {
-            await Assert.ThrowsAsync<TimeoutException>(() => worker.WaitAsync(TimeSpan.FromMilliseconds(30), token));
+            var waitForWorker = () => worker.WaitAsync(TimeSpan.FromMilliseconds(30), token);
+            await waitForWorker.Should().ThrowAsync<TimeoutException>();
         }
     }
 
-    private static Action<CompactionStage> PauseAtPreparation(TaskCompletionSource prepared, ManualResetEventSlim resume)
+    private static Action<CompactionStage> PauseAtPreparation(TaskCompletionSource prepared, ManualResetEventSlim resume, CancellationToken token)
     {
         return stage =>
         {
             if (stage == CompactionStage.Prepared)
             {
                 prepared.SetResult();
-                if (!resume.Wait(TimeSpan.FromSeconds(10)))
+                if (!resume.Wait(TimeSpan.FromSeconds(10), token))
                 {
                     throw new TimeoutException("Compaction coordination test timed out.");
                 }

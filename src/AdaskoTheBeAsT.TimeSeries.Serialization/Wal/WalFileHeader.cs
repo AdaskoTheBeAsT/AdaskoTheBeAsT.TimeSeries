@@ -7,59 +7,46 @@ namespace AdaskoTheBeAsT.TimeSeries.Serialization;
 /// Size: 32 bytes.
 /// </summary>
 [StructLayout(LayoutKind.Explicit, Size = WalConstants.FileHeaderSize, Pack = 1)]
-public readonly struct WalFileHeader
+public readonly struct WalFileHeader(
+    long firstSequenceNumber,
+    WalFileFeatures flags = WalFileFeatures.None,
+    long reserved = 0)
 {
     /// <summary>
     /// Magic bytes: "ATBW".
     /// </summary>
     [FieldOffset(0)]
-    public readonly uint Magic;
+    public readonly uint Magic = WalConstants.Magic;
 
     /// <summary>
     /// Format version.
     /// </summary>
     [FieldOffset(4)]
-    public readonly ushort FormatVersion;
+    public readonly ushort FormatVersion = WalConstants.FormatVersion;
 
     /// <summary>
     /// Reserved flags for future use.
     /// </summary>
     [FieldOffset(6)]
-    public readonly ushort Flags;
+    public readonly ushort Flags = (ushort)flags;
 
     /// <summary>
     /// First sequence number in this WAL file.
     /// </summary>
     [FieldOffset(8)]
-    public readonly long FirstSequenceNumber;
+    public readonly long FirstSequenceNumber = firstSequenceNumber;
 
     /// <summary>
     /// Creation timestamp (UTC ticks).
     /// </summary>
     [FieldOffset(16)]
-    public readonly long CreatedTicks;
+    public readonly long CreatedTicks = System.DateTime.UtcNow.Ticks;
 
     /// <summary>
     /// Reserved for future use.
     /// </summary>
     [FieldOffset(24)]
-    public readonly long Reserved;
-
-    /// <summary>
-    /// Initializes a new instance of the <see cref="WalFileHeader"/> struct.
-    /// </summary>
-    public WalFileHeader(
-        long firstSequenceNumber,
-        WalFileFeatures flags = WalFileFeatures.None,
-        long reserved = 0)
-    {
-        Magic = WalConstants.Magic;
-        FormatVersion = WalConstants.FormatVersion;
-        Flags = (ushort)flags;
-        FirstSequenceNumber = firstSequenceNumber;
-        CreatedTicks = System.DateTime.UtcNow.Ticks;
-        Reserved = reserved;
-    }
+    public readonly long Reserved = reserved;
 
     /// <summary>
     /// Validates the header.

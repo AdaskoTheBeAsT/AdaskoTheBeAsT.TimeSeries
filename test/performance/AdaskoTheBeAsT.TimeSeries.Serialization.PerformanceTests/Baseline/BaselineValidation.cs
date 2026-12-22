@@ -91,8 +91,9 @@ internal static class BaselineValidation
             }
 
             var attributeType = attribute.GetType();
-            var multiple = attributeType.GetProperty("Targets")?.GetValue(attribute) as string[];
-            if (multiple == null || multiple.Length == 0 || multiple.Contains(target))
+            if (attributeType.GetProperty("Targets")?.GetValue(attribute) is not string[] multiple
+                || multiple.Length == 0
+                || multiple.Contains(target))
             {
                 method.Invoke(instance, null);
             }

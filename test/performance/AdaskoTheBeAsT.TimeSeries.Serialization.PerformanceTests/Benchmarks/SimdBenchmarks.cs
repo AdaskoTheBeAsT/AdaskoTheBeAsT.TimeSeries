@@ -26,21 +26,29 @@ public class SimdBenchmarks
     {
         var baseDate = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
-        _entries100 = Enumerable.Range(0, 100)
-            .Select(i => new IndexEntry(baseDate.AddDays(i), i * 24))
-            .ToArray();
+        _entries100 =
+        [
+            .. Enumerable.Range(0, 100)
+                .Select(i => new IndexEntry(baseDate.AddDays(i), i * 24)),
+        ];
 
-        _entries1000 = Enumerable.Range(0, 1000)
-            .Select(i => new IndexEntry(baseDate.AddDays(i), i * 24))
-            .ToArray();
+        _entries1000 =
+        [
+            .. Enumerable.Range(0, 1000)
+                .Select(i => new IndexEntry(baseDate.AddDays(i), i * 24)),
+        ];
 
-        _entries10000 = Enumerable.Range(0, 10000)
-            .Select(i => new IndexEntry(baseDate.AddDays(i), i * 24))
-            .ToArray();
+        _entries10000 =
+        [
+            .. Enumerable.Range(0, 10000)
+                .Select(i => new IndexEntry(baseDate.AddDays(i), i * 24)),
+        ];
 
-        _entries100000 = Enumerable.Range(0, 100000)
-            .Select(i => new IndexEntry(baseDate.AddDays(i), i * 24))
-            .ToArray();
+        _entries100000 =
+        [
+            .. Enumerable.Range(0, 100000)
+                .Select(i => new IndexEntry(baseDate.AddDays(i), i * 24)),
+        ];
 
         // Set target ticks for different positions
         _targetTicksBeginning = _entries100000[10].DateTicks;

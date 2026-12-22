@@ -9,7 +9,7 @@ public class AtbtConstantsTests
     public void Magic_ShouldBeATBT()
     {
         // Arrange & Act
-        var magic = AtbtConstants.Magic;
+        const uint magic = AtbtConstants.Magic;
 
         // Assert - "ATBT" in ASCII = 0x41544254
         magic.Should().Be(0x41544254);
@@ -19,7 +19,7 @@ public class AtbtConstantsTests
     public void MagicReversed_ShouldBeTBTA()
     {
         // Arrange & Act
-        var magicReversed = AtbtConstants.MagicReversed;
+        const uint magicReversed = AtbtConstants.MagicReversed;
 
         // Assert - "TBTA" in ASCII = 0x54425441
         magicReversed.Should().Be(0x54425441);
@@ -29,7 +29,7 @@ public class AtbtConstantsTests
     public void FormatVersion_ShouldBe0x0100()
     {
         // Arrange & Act
-        var version = AtbtConstants.FormatVersion;
+        const ushort version = AtbtConstants.FormatVersion;
 
         // Assert
         version.Should().Be(0x0100);
@@ -39,7 +39,7 @@ public class AtbtConstantsTests
     public void HeaderSize_ShouldBe64Bytes()
     {
         // Arrange & Act
-        var size = AtbtConstants.HeaderSize;
+        const int size = AtbtConstants.HeaderSize;
 
         // Assert
         size.Should().Be(64);
@@ -49,7 +49,7 @@ public class AtbtConstantsTests
     public void FooterSize_ShouldBe32Bytes()
     {
         // Arrange & Act
-        var size = AtbtConstants.FooterSize;
+        const int size = AtbtConstants.FooterSize;
 
         // Assert
         size.Should().Be(32);
@@ -59,7 +59,7 @@ public class AtbtConstantsTests
     public void IndexEntrySize_ShouldBe12Bytes()
     {
         // Arrange & Act
-        var size = AtbtConstants.IndexEntrySize;
+        const int size = AtbtConstants.IndexEntrySize;
 
         // Assert - DateTicks(8) + ValueOffset(4) = 12
         size.Should().Be(12);
@@ -69,7 +69,7 @@ public class AtbtConstantsTests
     public void ValueEntrySize_ShouldBe24Bytes()
     {
         // Arrange & Act
-        var size = AtbtConstants.ValueEntrySize;
+        const int size = AtbtConstants.ValueEntrySize;
 
         // Assert - DateTicks(8) + Value(16) = 24
         size.Should().Be(24);
@@ -79,7 +79,7 @@ public class AtbtConstantsTests
     public void RevisionEntrySize_ShouldBe43Bytes()
     {
         // Arrange & Act
-        var size = AtbtConstants.RevisionEntrySize;
+        const int size = AtbtConstants.RevisionEntrySize;
 
         // Assert - the packed dates, presence flag, revision flags, and decimal occupy 43 bytes.
         size.Should().Be(43);
@@ -89,7 +89,7 @@ public class AtbtConstantsTests
     public void FileExtension_ShouldBeATBT()
     {
         // Arrange & Act
-        var extension = AtbtConstants.FileExtension;
+        const string extension = AtbtConstants.FileExtension;
 
         // Assert
         extension.Should().Be(".atbt");

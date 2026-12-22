@@ -8,52 +8,40 @@ namespace AdaskoTheBeAsT.TimeSeries.Serialization;
 /// Fixed 32-byte footer structure - blittable for direct memory mapping.
 /// </summary>
 [StructLayout(LayoutKind.Explicit, Size = 32, Pack = 1)]
-public readonly struct AtbtFooter
+public readonly struct AtbtFooter(
+    long observationCount,
+    ulong dataChecksum,
+    uint headerChecksum)
 {
     /// <summary>
     /// Total number of observations in the file.
     /// </summary>
     [FieldOffset(0)]
-    public readonly long ObservationCount;
+    public readonly long ObservationCount = observationCount;
 
     /// <summary>
     /// Last modification timestamp (UTC ticks).
     /// </summary>
     [FieldOffset(8)]
-    public readonly long LastModifiedTicks;
+    public readonly long LastModifiedTicks = DateTime.UtcNow.Ticks;
 
     /// <summary>
     /// CRC64 checksum of the data section.
     /// </summary>
     [FieldOffset(16)]
-    public readonly ulong DataChecksum;
+    public readonly ulong DataChecksum = dataChecksum;
 
     /// <summary>
     /// CRC32 checksum of the header.
     /// </summary>
     [FieldOffset(24)]
-    public readonly uint HeaderChecksum;
+    public readonly uint HeaderChecksum = headerChecksum;
 
     /// <summary>
     /// Reversed magic number for footer validation.
     /// </summary>
     [FieldOffset(28)]
-    public readonly uint MagicReversed;
-
-    /// <summary>
-    /// Initializes a new instance of the <see cref="AtbtFooter"/> struct.
-    /// </summary>
-    public AtbtFooter(
-        long observationCount,
-        ulong dataChecksum,
-        uint headerChecksum)
-    {
-        ObservationCount = observationCount;
-        LastModifiedTicks = DateTime.UtcNow.Ticks;
-        DataChecksum = dataChecksum;
-        HeaderChecksum = headerChecksum;
-        MagicReversed = AtbtConstants.MagicReversed;
-    }
+    public readonly uint MagicReversed = AtbtConstants.MagicReversed;
 
     /// <summary>
     /// Gets the last modified date/time.

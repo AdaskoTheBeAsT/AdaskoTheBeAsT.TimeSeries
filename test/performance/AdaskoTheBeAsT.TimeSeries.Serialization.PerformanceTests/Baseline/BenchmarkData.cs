@@ -33,7 +33,7 @@ internal static class BenchmarkData
     internal static readonly DateTime Epoch = new(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
     internal static (DateTime Date, decimal Value)[] Observations(int count, int start = 0) =>
-        Enumerable.Range(start, count).Select(i => (Epoch.AddSeconds(i), (decimal)i)).ToArray();
+        [.. Enumerable.Range(start, count).Select(i => (Epoch.AddSeconds(i), (decimal)i))];
 
     internal static DurabilityOptions Durability(BenchmarkDurability mode) => new()
     {
@@ -97,7 +97,7 @@ internal static class BenchmarkData
 #pragma warning disable S2245 // Deterministic PRNG seed for reproducible non-cryptographic benchmark lookup indices.
         var random = new Random(1729);
 #pragma warning restore S2245
-        return Enumerable.Range(0, operations).Select(_ => random.Next(count)).ToArray();
+        return [.. Enumerable.Range(0, operations).Select(_ => random.Next(count))];
     }
 
     internal static void Require(bool condition, string message)
@@ -138,7 +138,7 @@ internal static class BenchmarkData
         }
 
         Require(values.Count > 0, "Fixtures contain no observations.");
-        return values.Select(kv => (kv.Key, kv.Value)).ToArray();
+        return [.. values.Select(kv => (kv.Key, kv.Value))];
     }
 }
 

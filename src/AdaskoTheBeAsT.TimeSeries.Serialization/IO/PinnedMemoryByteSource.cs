@@ -7,29 +7,19 @@ namespace AdaskoTheBeAsT.TimeSeries.Serialization;
 /// Byte source that pins an in-memory buffer (e.g., MDBX value) to expose a stable pointer.
 /// </summary>
 #pragma warning disable S6640 // Pinned memory source exposes raw pointer from MemoryHandle for zero-copy reads.
-public sealed unsafe class PinnedMemoryByteSource : IAtbtByteSource
+public sealed unsafe class PinnedMemoryByteSource(ReadOnlyMemory<byte> memory) : IAtbtByteSource
 {
-    private readonly ReadOnlyMemory<byte> _memory;
+    private readonly ReadOnlyMemory<byte> _memory = memory;
     private MemoryHandle _handle;
     private byte* _pointer;
     private bool _pointerAcquired;
     private bool _disposed;
 
-    /// <summary>
-    /// Initializes a new instance of the <see cref="PinnedMemoryByteSource"/> class.
-    /// </summary>
-    /// <param name="memory">Buffer to pin.</param>
-    public PinnedMemoryByteSource(ReadOnlyMemory<byte> memory)
-    {
-        _memory = memory;
-        Length = memory.Length;
-    }
+    /// <inheritdoc />
+    public long Length { get; } = memory.Length;
 
     /// <inheritdoc />
-    public long Length { get; }
-
-    /// <inheritdoc />
-    public unsafe byte* AcquirePointer()
+    public byte* AcquirePointer()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 

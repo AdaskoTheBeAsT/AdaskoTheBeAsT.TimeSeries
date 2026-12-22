@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -112,9 +113,9 @@ public sealed class EndToEndTests : IDisposable
         reader.ObservationCount.Should().Be(count);
 
         // Verify random access
-        var mid = reader.GetAt(50_000);
-        mid.Date.Should().Be(baseDate.AddDays(50_000));
-        mid.Value.Should().Be(50_000 * 1.5m);
+        var (date, value) = reader.GetAt(50_000);
+        date.Should().Be(baseDate.AddDays(50_000));
+        value.Should().Be(50_000 * 1.5m);
     }
 
     [Fact]
@@ -220,8 +221,8 @@ public sealed class EndToEndTests : IDisposable
         // Assert
         for (var i = 0; i < testValues.Length; i++)
         {
-            var result = reader.GetAt(i);
-            result.Value.Should().Be(testValues[i], $"Value at index {i} should match");
+            var (_, value) = reader.GetAt(i);
+            value.Should().Be(testValues[i], string.Create(CultureInfo.InvariantCulture, $"Value at index {i} should match"));
         }
     }
 
@@ -254,7 +255,7 @@ public sealed class EndToEndTests : IDisposable
     }
 
     [Fact]
-    public Task ConcurrentReaders_ShouldNotConflict()
+    public Task ConcurrentReaders_ShouldNotConflictAsync()
     {
         // Arrange
         var filePath = GetTempFilePath();
@@ -279,9 +280,9 @@ public sealed class EndToEndTests : IDisposable
 
                 for (var i = 0; i < 100; i++)
                 {
-                    var index = (readerIndex * 100 + i) % 1000;
-                    var result = reader.GetAt(index);
-                    result.Value.Should().Be(index);
+                    var index = ((readerIndex * 100) + i) % 1000;
+                    var (_, value) = reader.GetAt(index);
+                    value.Should().Be(index);
                 }
             });
 

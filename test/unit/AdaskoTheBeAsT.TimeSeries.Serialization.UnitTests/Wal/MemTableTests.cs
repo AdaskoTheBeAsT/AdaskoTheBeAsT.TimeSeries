@@ -62,7 +62,7 @@ public sealed class MemTableTests : IDisposable
 
         // Assert
         var revisions = _memTable.GetRevisions(0);
-        revisions.Should().HaveCount(1);
+        revisions.Should().ContainSingle();
         revisions[0].Value.Should().Be(99.99m);
     }
 
@@ -71,9 +71,9 @@ public sealed class MemTableTests : IDisposable
     {
         // Arrange
         var now = DateTime.UtcNow;
-        var rev1 = new RevisionEntry(now, now, null, RevisionKinds.None, 100m);
-        var rev2 = new RevisionEntry(now, now.AddHours(1), null, RevisionKinds.None, 200m);
-        var rev3 = new RevisionEntry(now, now.AddHours(2), null, RevisionKinds.None, 300m);
+        var rev1 = new RevisionEntry(now, now, embargoDate: null, RevisionKinds.None, 100m);
+        var rev2 = new RevisionEntry(now, now.AddHours(1), embargoDate: null, RevisionKinds.None, 200m);
+        var rev3 = new RevisionEntry(now, now.AddHours(2), embargoDate: null, RevisionKinds.None, 300m);
 
         _memTable.AddRevision(0, in rev1, sequenceNumber: 1);
         _memTable.AddRevision(0, in rev2, sequenceNumber: 2);
@@ -181,7 +181,7 @@ public sealed class MemTableTests : IDisposable
         _memTable.AddValue(1, BaseDate.AddDays(1), 200m, 2);
 
         var revision = new RevisionEntry(
-            DateTime.UtcNow, DateTime.UtcNow, null, RevisionKinds.None, 99m);
+            DateTime.UtcNow, DateTime.UtcNow, embargoDate: null, RevisionKinds.None, 99m);
         _memTable.AddRevision(0, in revision, 3);
 
         _memTable.MarkDeleted(5, 4);
@@ -196,7 +196,7 @@ public sealed class MemTableTests : IDisposable
         snapshot.Values.Should().HaveCount(2);
         snapshot.Values[0].Value.Should().Be(100m);
         snapshot.Values[1].Value.Should().Be(200m);
-        snapshot.Revisions.Should().HaveCount(1);
+        snapshot.Revisions.Should().ContainSingle();
         snapshot.DeletedIndices.Should().Equal(5);
         snapshot.MaxSequenceNumber.Should().Be(4);
     }
@@ -224,10 +224,7 @@ public sealed class MemTableTests : IDisposable
         const int iterations = 1000;
 
         // Act
-        Parallel.For(0, iterations, i =>
-        {
-            _memTable.AddValue(i, BaseDate.AddDays(i), i * 1.0m, i + 1);
-        });
+        Parallel.For(0, iterations, i => _memTable.AddValue(i, BaseDate.AddDays(i), i * 1.0m, i + 1));
 
         // Assert
         _memTable.EntryCount.Should().Be(iterations);

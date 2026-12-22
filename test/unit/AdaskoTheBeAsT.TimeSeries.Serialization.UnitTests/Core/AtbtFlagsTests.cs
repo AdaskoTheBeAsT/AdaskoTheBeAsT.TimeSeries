@@ -9,7 +9,7 @@ public class AtbtFlagsTests
     public void None_ShouldBeZero()
     {
         // Arrange & Act
-        var flags = AtbtFeatures.None;
+        const AtbtFeatures flags = AtbtFeatures.None;
 
         // Assert
         ((int)flags).Should().Be(0);
@@ -19,7 +19,7 @@ public class AtbtFlagsTests
     public void HasRevisions_ShouldBeBit0()
     {
         // Arrange & Act
-        var flags = AtbtFeatures.HasRevisions;
+        const AtbtFeatures flags = AtbtFeatures.HasRevisions;
 
         // Assert
         ((int)flags).Should().Be(1);
@@ -29,7 +29,7 @@ public class AtbtFlagsTests
     public void CompressedValues_ShouldBeBit1()
     {
         // Arrange & Act
-        var flags = AtbtFeatures.CompressedValues;
+        const AtbtFeatures flags = AtbtFeatures.CompressedValues;
 
         // Assert
         ((int)flags).Should().Be(2);
@@ -39,7 +39,7 @@ public class AtbtFlagsTests
     public void HasIndex_ShouldBeBit2()
     {
         // Arrange & Act
-        var flags = AtbtFeatures.HasIndex;
+        const AtbtFeatures flags = AtbtFeatures.HasIndex;
 
         // Assert
         ((int)flags).Should().Be(4);
@@ -49,7 +49,7 @@ public class AtbtFlagsTests
     public void IsSorted_ShouldBeBit3()
     {
         // Arrange & Act
-        var flags = AtbtFeatures.IsSorted;
+        const AtbtFeatures flags = AtbtFeatures.IsSorted;
 
         // Assert
         ((int)flags).Should().Be(8);
@@ -59,7 +59,7 @@ public class AtbtFlagsTests
     public void IsAppendOnly_ShouldBeBit4()
     {
         // Arrange & Act
-        var flags = AtbtFeatures.IsAppendOnly;
+        const AtbtFeatures flags = AtbtFeatures.IsAppendOnly;
 
         // Assert
         ((int)flags).Should().Be(16);
@@ -69,7 +69,7 @@ public class AtbtFlagsTests
     public void CombinedFlags_ShouldWorkCorrectly()
     {
         // Arrange & Act
-        var flags = AtbtFeatures.HasIndex | AtbtFeatures.IsSorted | AtbtFeatures.IsAppendOnly;
+        const AtbtFeatures flags = AtbtFeatures.HasIndex | AtbtFeatures.IsSorted | AtbtFeatures.IsAppendOnly;
 
         // Assert
         flags.HasFlag(AtbtFeatures.HasIndex).Should().BeTrue();

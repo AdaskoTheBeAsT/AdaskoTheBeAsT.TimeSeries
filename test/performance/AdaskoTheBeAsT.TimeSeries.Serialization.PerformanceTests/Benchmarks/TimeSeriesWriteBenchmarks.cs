@@ -30,17 +30,23 @@ public class TimeSeriesWriteBenchmarks : IDisposable
 
         var baseDate = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
-        _batch100 = Enumerable.Range(0, 100)
-            .Select(i => (baseDate.AddDays(i), i * 1.5m))
-            .ToArray();
+        _batch100 =
+        [
+            .. Enumerable.Range(0, 100)
+                .Select(i => (baseDate.AddDays(i), i * 1.5m)),
+        ];
 
-        _batch1000 = Enumerable.Range(0, 1000)
-            .Select(i => (baseDate.AddDays(i), i * 1.5m))
-            .ToArray();
+        _batch1000 =
+        [
+            .. Enumerable.Range(0, 1000)
+                .Select(i => (baseDate.AddDays(i), i * 1.5m)),
+        ];
 
-        _batch10000 = Enumerable.Range(0, 10000)
-            .Select(i => (baseDate.AddDays(i), i * 1.5m))
-            .ToArray();
+        _batch10000 =
+        [
+            .. Enumerable.Range(0, 10000)
+                .Select(i => (baseDate.AddDays(i), i * 1.5m)),
+        ];
     }
 
     // ============= Single Append Benchmarks =============
@@ -58,7 +64,7 @@ public class TimeSeriesWriteBenchmarks : IDisposable
         var path = GetNextFilePath();
         using var writer = new TimeSeriesWriter(path, createNew: true);
         var baseDate = DateTime.UtcNow;
-        for (int i = 0; i < 100; i++)
+        for (var i = 0; i < 100; i++)
         {
             writer.Append(baseDate.AddDays(i), i * 1.5m);
         }
@@ -96,7 +102,7 @@ public class TimeSeriesWriteBenchmarks : IDisposable
         var path = GetNextFilePath();
         using var writer = new TimeSeriesWriter(path, createNew: true);
 
-        for (int batch = 0; batch < 10; batch++)
+        for (var batch = 0; batch < 10; batch++)
         {
             writer.AppendBatch(_batch10000.AsSpan());
         }

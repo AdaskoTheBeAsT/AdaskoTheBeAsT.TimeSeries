@@ -142,8 +142,8 @@ public class ValueEntryTests
         var entry3 = new ValueEntry(new DateTime(2025, 1, 15, 0, 0, 0, DateTimeKind.Utc), 200m);
 
         // Act & Assert
-        entry1.CompareTo(entry2).Should().BeLessThan(0);
-        entry2.CompareTo(entry1).Should().BeGreaterThan(0);
+        entry1.CompareTo(entry2).Should().BeNegative();
+        entry2.CompareTo(entry1).Should().BePositive();
         entry1.CompareTo(entry3).Should().Be(0); // Same date, different value
     }
 

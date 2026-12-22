@@ -74,6 +74,6 @@ public sealed partial class CompactionService
             return persisted;
         }
 
-        return revisions.Concat(persisted).OrderByDescending(r => r.RevisionDateTicks).ToArray();
+        return [.. revisions.Concat(persisted).OrderByDescending(r => r.RevisionDateTicks)];
     }
 }

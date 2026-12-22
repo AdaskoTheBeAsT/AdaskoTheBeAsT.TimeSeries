@@ -80,7 +80,7 @@ public sealed class StoreQueryContractTests : IDisposable
         using var store = CreateStore();
         store.Append(Epoch, 100m);
         store.Append(Epoch, 200m);
-        var revision = new RevisionEntry(Epoch, Epoch.AddDays(1), null, RevisionKinds.None, 210m);
+        var revision = new RevisionEntry(Epoch, Epoch.AddDays(1), embargoDate: null, RevisionKinds.None, 210m);
         store.AddRevision(1, in revision);
         store.Flush();
         store.GetRevisions(0).Should().ContainSingle();
@@ -96,10 +96,10 @@ public sealed class StoreQueryContractTests : IDisposable
     {
         using var store = CreateStore();
         store.Append(Epoch, 100m);
-        var first = new RevisionEntry(Epoch, Epoch.AddDays(1), null, RevisionKinds.None, 150m);
+        var first = new RevisionEntry(Epoch, Epoch.AddDays(1), embargoDate: null, RevisionKinds.None, 150m);
         store.AddRevision(0, in first);
         store.Flush();
-        var second = new RevisionEntry(Epoch, Epoch.AddDays(1), null, RevisionKinds.None, 200m);
+        var second = new RevisionEntry(Epoch, Epoch.AddDays(1), embargoDate: null, RevisionKinds.None, 200m);
         store.AddRevision(0, in second);
         store.GetRevisions(0).Select(revision => revision.Value).Should().Equal(200m, 150m);
         store.Flush();

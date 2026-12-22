@@ -75,10 +75,11 @@ public sealed class WalRecoveryContractTests : IDisposable
         var bytes = File.ReadAllBytes(path);
         bytes[WalConstants.FileHeaderSize + (position * (WalConstants.EntryHeaderSize + 24)) + WalConstants.EntryHeaderSize + 8] ^= 0x40;
         File.WriteAllBytes(path, bytes);
-        Assert.Throws<InvalidDataException>(() =>
+        var act = () =>
         {
             using var recovered = new WalFile(path, options);
-        });
+        };
+        act.Should().Throw<InvalidDataException>();
         File.ReadAllBytes(path).Should().Equal(bytes);
         using var released = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
         released.Length.Should().Be(bytes.Length);
@@ -94,11 +95,12 @@ public sealed class WalRecoveryContractTests : IDisposable
             wal.AppendValue(0, DateTime.UtcNow, 100m);
         }
 
-        options.Integrity.BlockProtector = new HmacSha256BlockProtector(new byte[] { 9, 8, 7, 6 }, tagLength: 16);
-        Assert.Throws<InvalidDataException>(() =>
+        options.Integrity.BlockProtector = new HmacSha256BlockProtector([9, 8, 7, 6], tagLength: 16);
+        var act = () =>
         {
             using var recovered = new WalFile(path, options);
-        });
+        };
+        act.Should().Throw<InvalidDataException>();
     }
 
     [Theory]
@@ -116,10 +118,11 @@ public sealed class WalRecoveryContractTests : IDisposable
         var bytes = File.ReadAllBytes(path);
         bytes[offset] = value;
         File.WriteAllBytes(path, bytes);
-        Assert.Throws<InvalidDataException>(() =>
+        var act = () =>
         {
             using var recovered = new WalFile(path);
-        });
+        };
+        act.Should().Throw<InvalidDataException>();
         File.ReadAllBytes(path).Should().Equal(bytes);
     }
 

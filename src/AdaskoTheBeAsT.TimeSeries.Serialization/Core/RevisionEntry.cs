@@ -8,61 +8,48 @@ namespace AdaskoTheBeAsT.TimeSeries.Serialization;
 /// Size: 43 bytes (ReleaseDate(8) + RevisionDate(8) + HasEmbargoDate(1) + EmbargoDate(8) + Flags(2) + Value(16)).
 /// </summary>
 [StructLayout(LayoutKind.Explicit, Size = AtbtConstants.RevisionEntrySize, Pack = 1)]
-public readonly struct RevisionEntry : IEquatable<RevisionEntry>
+public readonly struct RevisionEntry(
+    DateTime releaseDate,
+    DateTime revisionDate,
+    DateTime? embargoDate,
+    RevisionKinds flags,
+    decimal value) : IEquatable<RevisionEntry>
 {
     /// <summary>
     /// When data was officially released by provider (UTC ticks).
     /// </summary>
     [FieldOffset(0)]
-    public readonly long ReleaseDateTicks;
+    public readonly long ReleaseDateTicks = releaseDate.Ticks;
 
     /// <summary>
     /// When this revision record was created (UTC ticks).
     /// </summary>
     [FieldOffset(8)]
-    public readonly long RevisionDateTicks;
+    public readonly long RevisionDateTicks = revisionDate.Ticks;
 
     /// <summary>
     /// Whether EmbargoDate has a value.
     /// </summary>
     [FieldOffset(16)]
-    public readonly byte HasEmbargoDate;
+    public readonly byte HasEmbargoDate = (byte)(embargoDate.HasValue ? 1 : 0);
 
     /// <summary>
     /// Date until which data cannot be published (if HasEmbargoDate=1).
     /// </summary>
     [FieldOffset(17)]
-    public readonly long EmbargoDateTicks;
+    public readonly long EmbargoDateTicks = embargoDate?.Ticks ?? 0;
 
     /// <summary>
     /// Revision flags (deleted, embargoed, etc.).
     /// </summary>
     [FieldOffset(25)]
-    public readonly RevisionKinds Flags;
+    public readonly RevisionKinds Flags = flags;
 
     /// <summary>
     /// The observation value.
     /// </summary>
     [FieldOffset(27)]
-    public readonly decimal Value;
-
-    /// <summary>
-    /// Initializes a new instance of the <see cref="RevisionEntry"/> struct.
-    /// </summary>
-    public RevisionEntry(
-        DateTime releaseDate,
-        DateTime revisionDate,
-        DateTime? embargoDate,
-        RevisionKinds flags,
-        decimal value)
-    {
-        ReleaseDateTicks = releaseDate.Ticks;
-        RevisionDateTicks = revisionDate.Ticks;
-        HasEmbargoDate = (byte)(embargoDate.HasValue ? 1 : 0);
-        EmbargoDateTicks = embargoDate?.Ticks ?? 0;
-        Flags = flags;
-        Value = value;
-    }
+    public readonly decimal Value = value;
 
     /// <summary>
     /// Gets the release date.

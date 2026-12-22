@@ -63,10 +63,8 @@ public sealed class LockFreeMemTableAndWalRegressionTests : IDisposable
         }
 
         // Reopen with default options (EnableChecksums = true) should still honor file header flags
-        using (var reopenedDefault = new WalFile(path, syncOnWrite: false))
-        {
-            reopenedDefault.ReadFrom(0).Should().HaveCount(3);
-        }
+        using var reopenedDefault = new WalFile(path, syncOnWrite: false);
+        reopenedDefault.ReadFrom(0).Should().HaveCount(3);
     }
 
     [Fact]
@@ -221,7 +219,7 @@ public sealed class LockFreeMemTableAndWalRegressionTests : IDisposable
     public void MemTable_MarkDeleted_ShouldClearRevisionsAndAdjustCounts()
     {
         using var memTable = new MemTable();
-        var rev = new RevisionEntry(BaseDate, BaseDate.AddHours(1), null, RevisionKinds.None, 99m);
+        var rev = new RevisionEntry(BaseDate, BaseDate.AddHours(1), embargoDate: null, RevisionKinds.None, 99m);
 
         memTable.AddValue(0, BaseDate, 100m, sequenceNumber: 1);
         memTable.AddRevision(0, in rev, sequenceNumber: 2);
@@ -242,8 +240,8 @@ public sealed class LockFreeMemTableAndWalRegressionTests : IDisposable
     public void LockFreeMemTable_BasicOperationsAndDeleteClearingRevisions_ShouldMatchMemTable()
     {
         using var table = new LockFreeMemTable();
-        var rev1 = new RevisionEntry(BaseDate, BaseDate.AddHours(1), null, RevisionKinds.None, 110m);
-        var rev2 = new RevisionEntry(BaseDate, BaseDate.AddHours(2), null, RevisionKinds.None, 120m);
+        var rev1 = new RevisionEntry(BaseDate, BaseDate.AddHours(1), embargoDate: null, RevisionKinds.None, 110m);
+        var rev2 = new RevisionEntry(BaseDate, BaseDate.AddHours(2), embargoDate: null, RevisionKinds.None, 120m);
 
         table.AddValue(0, BaseDate, 100m, sequenceNumber: 1);
         table.AddRevision(0, in rev1, sequenceNumber: 2);
@@ -275,7 +273,7 @@ public sealed class LockFreeMemTableAndWalRegressionTests : IDisposable
     }
 
     [Fact]
-    public async Task LockFreeMemTable_ConcurrentMutationsAndSnapshots_ShouldAlwaysBeLinearizable()
+    public async Task LockFreeMemTable_ConcurrentMutationsAndSnapshots_ShouldAlwaysBeLinearizableAsync()
     {
         var token = TestContext.Current.CancellationToken;
         long seq = 0;
@@ -318,8 +316,8 @@ public sealed class LockFreeMemTableAndWalRegressionTests : IDisposable
                     // No key may appear simultaneously in Values and DeletedIndices in any snapshot.
                     foreach (var deletedKey in snapshot.DeletedIndices)
                     {
-                        snapshot.Values.ContainsKey(deletedKey).Should().BeFalse();
-                        snapshot.Revisions.ContainsKey(deletedKey).Should().BeFalse();
+                        snapshot.Values.Should().NotContainKey(deletedKey);
+                        snapshot.Revisions.Should().NotContainKey(deletedKey);
                     }
                 }
             },
@@ -329,7 +327,7 @@ public sealed class LockFreeMemTableAndWalRegressionTests : IDisposable
     }
 
     [Fact]
-    public async Task CompactionService_ZeroCheckInterval_ShouldNotCrashOrHangBackgroundLoop()
+    public async Task CompactionService_ZeroCheckInterval_ShouldNotCrashOrHangBackgroundLoopAsync()
     {
         var basePath = GetPath("zero-interval");
         var options = new TimeSeriesOptions

@@ -112,7 +112,7 @@ internal sealed class CompactionJournal
         BinaryPrimitives.WriteInt32LittleEndian(record.AsSpan(BodySize + 32), _protector.TagLength);
         if (_protector.TagLength > 0 && !_protector.Protect(
             record.AsSpan(0, HeaderSize),
-            ReadOnlySpan<byte>.Empty,
+            [],
             record.AsSpan(HeaderSize)).Success)
         {
             throw new CryptographicException("Cannot protect compaction journal.");
@@ -144,7 +144,7 @@ internal sealed class CompactionJournal
         if (!CryptographicOperations.FixedTimeEquals(checksum, record.AsSpan(BodySize, 32))
             || (tagLength > 0 && !_protector.Verify(
                 record.AsSpan(0, HeaderSize),
-                ReadOnlySpan<byte>.Empty,
+                [],
                 record.AsSpan(HeaderSize)).Success))
         {
             throw new InvalidDataException("Compaction journal integrity check failed.");

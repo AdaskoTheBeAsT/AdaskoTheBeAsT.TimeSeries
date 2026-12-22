@@ -23,14 +23,18 @@ public class CoreStructuresBenchmarks
     {
         var baseDate = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
-        _valueEntries = Enumerable.Range(0, 10000)
-            .Select(i => new ValueEntry(baseDate.AddDays(i), i * 100.5m))
-            .ToArray();
+        _valueEntries =
+        [
+            .. Enumerable.Range(0, 10000)
+                .Select(i => new ValueEntry(baseDate.AddDays(i), i * 100.5m)),
+        ];
         _equalValueEntry = _valueEntries[100];
 
-        _indexEntries = Enumerable.Range(0, 10000)
-            .Select(i => new IndexEntry(baseDate.AddDays(i), i * 24))
-            .ToArray();
+        _indexEntries =
+        [
+            .. Enumerable.Range(0, 10000)
+                .Select(i => new IndexEntry(baseDate.AddDays(i), i * 24)),
+        ];
 
         _revisionEntry = new RevisionEntry(
             DateTime.UtcNow,

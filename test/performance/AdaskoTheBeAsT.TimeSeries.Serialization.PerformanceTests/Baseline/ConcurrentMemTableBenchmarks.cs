@@ -17,7 +17,7 @@ public class ConcurrentMemTableBenchmarks : BenchmarkFixture
 #pragma warning restore CS8618
     private decimal[] _results = [];
     private long[] _allocated = [];
-    private readonly List<long> _workerAllocations = new();
+    private readonly List<long> _workerAllocations = [];
 
     [Params(false, true)]
     public bool Immutable { get; set; }

@@ -140,10 +140,8 @@ public sealed class TimeSeriesReaderTests : IDisposable
 #pragma warning restore CA2000, IDISP001
 
         // Act
-        using (var reader = new TimeSeriesReader(view, ownsView: true))
-        {
-            reader.ObservationCount.Should().Be(10);
-        }
+        using var reader = new TimeSeriesReader(view, ownsView: true);
+        reader.ObservationCount.Should().Be(10);
 
         // Assert - reader should have disposed the file, so accessing File property should work
         // but the underlying resources should be released
@@ -231,11 +229,11 @@ public sealed class TimeSeriesReaderTests : IDisposable
         // Act
         using var scope = ReaderScope.FromFile(filePath);
         var reader = scope.Reader;
-        var result = reader.GetAt(50);
+        var (date, value) = reader.GetAt(50);
 
         // Assert
-        result.Date.Should().Be(expectedDate);
-        result.Value.Should().Be(expectedValue);
+        date.Should().Be(expectedDate);
+        value.Should().Be(expectedValue);
     }
 
     [Fact]
@@ -345,7 +343,7 @@ public sealed class TimeSeriesReaderTests : IDisposable
         // Act
         using var scope5 = ReaderScope.FromFile(filePath);
         var reader = scope5.Reader;
-        reader.ForEachLast(5, (date, value) => values.Add(value));
+        reader.ForEachLast(5, (_, value) => values.Add(value));
 
         // Assert
         values.Should().HaveCount(5);
@@ -362,7 +360,7 @@ public sealed class TimeSeriesReaderTests : IDisposable
         using var scope6 = ReaderScope.FromFile(filePath);
         var reader = scope6.Reader;
 #pragma warning disable CS8625 // Intentionally passing null to verify ArgumentNullException.
-        var act = () => reader.ForEachLast(5, null);
+        var act = () => reader.ForEachLast(5, callback: null);
 #pragma warning restore CS8625
 
         // Assert

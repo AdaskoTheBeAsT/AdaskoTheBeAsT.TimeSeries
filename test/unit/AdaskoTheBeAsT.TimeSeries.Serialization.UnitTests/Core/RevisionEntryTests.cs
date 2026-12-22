@@ -66,7 +66,7 @@ public class RevisionEntryTests
         var entry = new RevisionEntry(
             DateTime.UtcNow,
             DateTime.UtcNow,
-            null,
+            embargoDate: null,
             RevisionKinds.ReleaseDeleted,
             100m);
 
@@ -81,7 +81,7 @@ public class RevisionEntryTests
         var entry = new RevisionEntry(
             DateTime.UtcNow,
             DateTime.UtcNow,
-            null,
+            embargoDate: null,
             RevisionKinds.None,
             100m);
 
@@ -163,8 +163,8 @@ public class RevisionEntryTests
         var releaseDate = new DateTime(2025, 1, 15, 0, 0, 0, DateTimeKind.Utc);
         var revisionDate = new DateTime(2025, 1, 16, 0, 0, 0, DateTimeKind.Utc);
 
-        var entry1 = new RevisionEntry(releaseDate, revisionDate, null, RevisionKinds.None, 100m);
-        var entry2 = new RevisionEntry(releaseDate, revisionDate, null, RevisionKinds.None, 200m);
+        var entry1 = new RevisionEntry(releaseDate, revisionDate, embargoDate: null, RevisionKinds.None, 100m);
+        var entry2 = new RevisionEntry(releaseDate, revisionDate, embargoDate: null, RevisionKinds.None, 200m);
 
         // Act & Assert
         entry1.Equals(entry2).Should().BeFalse();
@@ -178,8 +178,8 @@ public class RevisionEntryTests
         var revisionDate = new DateTime(2025, 1, 16, 0, 0, 0, DateTimeKind.Utc);
         const decimal value = 123.456m;
 
-        var entry1 = new RevisionEntry(releaseDate, revisionDate, null, RevisionKinds.None, value);
-        var entry2 = new RevisionEntry(releaseDate, revisionDate, null, RevisionKinds.None, value);
+        var entry1 = new RevisionEntry(releaseDate, revisionDate, embargoDate: null, RevisionKinds.None, value);
+        var entry2 = new RevisionEntry(releaseDate, revisionDate, embargoDate: null, RevisionKinds.None, value);
 
         // Act
         var hash1 = entry1.GetHashCode();
@@ -197,7 +197,7 @@ public class RevisionEntryTests
         var revisionDate = new DateTime(2025, 1, 16, 12, 0, 0, DateTimeKind.Utc);
         const decimal value = 123.456m;
 
-        var entry = new RevisionEntry(releaseDate, revisionDate, null, RevisionKinds.None, value);
+        var entry = new RevisionEntry(releaseDate, revisionDate, embargoDate: null, RevisionKinds.None, value);
 
         // Act
         var result = entry.ToString();
@@ -235,8 +235,8 @@ public class RevisionEntryTests
         var releaseDate = new DateTime(2025, 1, 15, 0, 0, 0, DateTimeKind.Utc);
         var revisionDate = new DateTime(2025, 1, 16, 10, 0, 0, DateTimeKind.Utc);
 
-        var entry1 = new RevisionEntry(releaseDate, revisionDate, null, RevisionKinds.None, 100m);
-        var entry2 = new RevisionEntry(releaseDate, revisionDate, null, RevisionKinds.None, 200m);
+        var entry1 = new RevisionEntry(releaseDate, revisionDate, embargoDate: null, RevisionKinds.None, 100m);
+        var entry2 = new RevisionEntry(releaseDate, revisionDate, embargoDate: null, RevisionKinds.None, 200m);
 
         // Act & Assert
         entry1.EqualsIgnoringRevisionDate(entry2).Should().BeFalse();
@@ -250,8 +250,8 @@ public class RevisionEntryTests
         var releaseDate2 = new DateTime(2025, 1, 16, 0, 0, 0, DateTimeKind.Utc);
         var revisionDate = new DateTime(2025, 1, 17, 10, 0, 0, DateTimeKind.Utc);
 
-        var entry1 = new RevisionEntry(releaseDate1, revisionDate, null, RevisionKinds.None, 100m);
-        var entry2 = new RevisionEntry(releaseDate2, revisionDate, null, RevisionKinds.None, 100m);
+        var entry1 = new RevisionEntry(releaseDate1, revisionDate, embargoDate: null, RevisionKinds.None, 100m);
+        var entry2 = new RevisionEntry(releaseDate2, revisionDate, embargoDate: null, RevisionKinds.None, 100m);
 
         // Act & Assert
         entry1.EqualsIgnoringRevisionDate(entry2).Should().BeFalse();
@@ -264,8 +264,8 @@ public class RevisionEntryTests
         var releaseDate = new DateTime(2025, 1, 15, 0, 0, 0, DateTimeKind.Utc);
         var revisionDate = new DateTime(2025, 1, 16, 10, 0, 0, DateTimeKind.Utc);
 
-        var entry1 = new RevisionEntry(releaseDate, revisionDate, null, RevisionKinds.None, 100m);
-        var entry2 = new RevisionEntry(releaseDate, revisionDate, null, RevisionKinds.ReleaseDeleted, 100m);
+        var entry1 = new RevisionEntry(releaseDate, revisionDate, embargoDate: null, RevisionKinds.None, 100m);
+        var entry2 = new RevisionEntry(releaseDate, revisionDate, embargoDate: null, RevisionKinds.ReleaseDeleted, 100m);
 
         // Act & Assert
         entry1.EqualsIgnoringRevisionDate(entry2).Should().BeFalse();

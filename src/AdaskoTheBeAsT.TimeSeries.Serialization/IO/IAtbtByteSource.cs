@@ -19,7 +19,7 @@ public unsafe interface IAtbtByteSource : IDisposable
     /// Caller must subsequently call <see cref="ReleasePointer"/>.
     /// </summary>
     /// <returns>Pointer to the first byte.</returns>
-    unsafe byte* AcquirePointer();
+    byte* AcquirePointer();
 
     /// <summary>
     /// Releases a previously acquired pointer.
